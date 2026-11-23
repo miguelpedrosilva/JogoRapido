@@ -18,10 +18,6 @@
   <div class="top-right">
     <button id="liveBadge" class="live-btn hidden"><span class="dot-live"></span>AO VIVO · ver jogo</button>
     <button id="btnTheme" class="btn-ghost">Claro/escuro</button>
-    <select id="whoSel" class="sel hidden"></select>
-    <button id="btnSeed" class="btn-small hidden">Criar elenco de teste</button>
-    <button id="btnTeste" class="btn-ghost hidden">Novo aparelho</button>
-    <button id="btnZerarTudo" class="btn-danger hidden">Zerar tudo</button>
     <button id="btnBack" class="btn-ghost hidden">← Voltar ao Início</button>
   </div>
 </header>
@@ -61,6 +57,16 @@
         <a class="card-menu" href="#/arbitro"><span class="ico-big" data-ic="arb"></span><b>Árbitro</b><small>Placar, cronômetro e lances.</small></a>
         <a class="card-menu" href="#/torcida"><span class="ico-big" data-ic="vot"></span><b>Torcida & Votação</b><small>Veja os times e vote nos jogadores.</small></a>
       </div>
+      <div class="card soon">
+        <span class="soon-tag">Em breve · 2027</span>
+        <b>Jogo Rápido · Interclasses</b>
+        <small>Os jogos escolares, com as salas do 6º ao 3º ano, chegam em 2027.</small>
+      </div>
+      <div class="card soon">
+        <span class="soon-tag">Em breve · 2027</span>
+        <b>Futebol Evolution</b>
+        <small>A união com o Futebol Evolution, o site de treino para atletas, chega em 2027.</small>
+      </div>
       <div class="card" id="matchStatus"></div>
     </div>
 
@@ -92,6 +98,7 @@
       </div>
       <label>Time<select id="cTime"><option value="A">Time A</option><option value="B">Time B</option></select></label>
       <label>Foto de perfil (opcional)<input id="cFoto" type="file" accept="image/*"></label>
+      <div id="cFotoPrev" class="foto-prev"></div>
       <label class="check"><input type="checkbox" id="cAuth"> Autorizo o uso da minha foto</label>
       <button class="btn" type="submit">Criar meu perfil</button>
     </form>
@@ -109,6 +116,7 @@
       <label>Seu nome<input id="tNome" maxlength="60" required></label>
       <label>Time<select id="tTime"></select></label>
       <label>Foto (opcional)<input id="tFoto" type="file" accept="image/*"></label>
+      <div id="tFotoPrev" class="foto-prev"></div>
       <button class="btn" type="submit">Cadastrar técnico</button>
     </form>
 
@@ -121,10 +129,10 @@
           <label style="min-width:130px">Esquema<select id="tFormation" class="sel"></select></label>
         </div>
         <div class="row wrap">
-          <button class="btn-ghost" id="btnEmbaralhar">Embaralhar (teste)</button>
+          <button class="btn-ghost" id="btnEmbaralhar">Embaralhar esquema</button>
           <button class="btn-danger" id="btnZerar">Zerar escalação</button>
         </div>
-        <p class="muted" style="margin-top:10px">Toque em uma vaga para trocar o jogador. A posição de cada um define a vaga certa.</p>
+        <p class="muted" style="margin-top:10px">Toque em uma vaga e escolha o jogador. Aparecem primeiro os que jogam naquela posição.</p>
       </div>
 
       <div class="card"><div id="tPitch" class="pitch"></div></div>
@@ -214,14 +222,8 @@
       </div>
 
       <div class="card">
-        <div class="row between wrap">
-          <h3 style="margin:0">Elencos e lances</h3>
-          <div class="row wrap">
-            <button class="btn-ghost hidden" id="btnSimular">Simular lances (teste)</button>
-            <button class="btn-ghost hidden" id="btnGolTeste">Gol aleatório (teste)</button>
-          </div>
-        </div>
-        <p class="muted">Toque no jogador para lançar cartão amarelo ou vermelho. Para gol, use o + do placar.</p>
+        <h3>Elencos e lances</h3>
+        <p class="muted">Gol: use o + do placar (quem fez e quem deu a assistência). Para tirar gol, use o −. Toque no jogador para lançar cartão.</p>
         <div class="side-cols">
           <div><h4 id="lblRA">Time A</h4><div id="rosterA" class="roster"></div></div>
           <div><h4 id="lblRB">Time B</h4><div id="rosterB" class="roster"></div></div>
@@ -234,6 +236,15 @@
           <button class="btn-ghost" id="btnDesfazer">Desfazer último</button>
         </div>
         <div id="feed" class="feed" style="margin-top:10px"></div>
+      </div>
+
+      <div class="card hidden" id="musicCard">
+        <h3>Música de fundo</h3>
+        <p class="muted">Só o árbitro controla. Vale para todos os aparelhos.</p>
+        <div class="row wrap">
+          <button class="btn-ghost" id="btnMusPausa">Pausar música</button>
+          <button class="btn-ghost" id="btnMusMudo">Deixar mudo</button>
+        </div>
       </div>
 
       <div class="card">
@@ -286,7 +297,7 @@
 
       <div id="fVote" class="card hidden">
         <h3 id="fVoteTitulo">Dê a sua nota</h3>
-        <p class="muted" id="fEscolhido">Toque num jogador acima para escolhê-lo.</p>
+        <div id="fEscolhido">Toque num jogador acima para escolhê-lo.</div>
         <label style="margin-top:12px">Nota: <b class="neon" id="fNota">50</b> / 100
           <input type="range" id="fRange" min="0" max="100" value="50">
         </label>
@@ -318,6 +329,7 @@
 
 <footer>@jogorapido</footer>
 
+<input type="file" id="fotoEdit" accept="image/*" class="hidden">
 <div id="toastBox" class="toast-box"></div>
 <dialog id="modal"><div id="modalBody"></div></dialog>
 <div id="printArea"></div>

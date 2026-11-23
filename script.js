@@ -1,3 +1,4 @@
+import { MUSICAS } from './musicas.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getFirestore, doc, setDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
@@ -15,8 +16,6 @@ const fdb = getFirestore(fbApp);
 const STATE_REF = doc(fdb, 'jogorapido', 'state');
 
 /* ===================== CONFIGURAÇÃO ===================== */
-const TESTE = true; // true = modo teste. Na versão oficial, coloque false.
-
 const PINS = {
   jogador: ['JR-482','JR-917','JR-305','JR-661','JR-128','JR-774','JR-239','JR-590','JR-846','JR-013','JR-708','JR-364','JR-955','JR-472','JR-281','JR-619','JR-837','JR-156','JR-694','JR-421','JR-073','JR-530'],
   tecnico: ['TEC-X7Q2','TEC-P4W9'],
@@ -51,18 +50,35 @@ const JANELA_PRE_MIN = 30;
 
 /* ===================== ÍCONES ===================== */
 const SVG = inner => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
+const pent = (cx, cy, r, rot) => Array.from({ length: 5 }, (_, i) => {
+  const a = (rot + i * 72) * Math.PI / 180;
+  return (cx + r * Math.sin(a)).toFixed(2) + ',' + (cy - r * Math.cos(a)).toFixed(2);
+}).join(' ');
+function ballSvg() {
+  let s = '<circle cx="12" cy="12" r="10.6" fill="#fff" stroke="#111" stroke-width="1.3"/>';
+  for (let i = 0; i < 5; i++) {
+    const a = i * 72 * Math.PI / 180, sn = Math.sin(a), cs = Math.cos(a);
+    s += `<line x1="${(12 + 4.6 * sn).toFixed(2)}" y1="${(12 - 4.6 * cs).toFixed(2)}" x2="${(12 + 10.2 * sn).toFixed(2)}" y2="${(12 - 10.2 * cs).toFixed(2)}" stroke="#111" stroke-width="1.1"/>`;
+    const b = (36 + i * 72) * Math.PI / 180;
+    s += `<polygon points="${pent(12 + 8.7 * Math.sin(b), 12 - 8.7 * Math.cos(b), 2.7, 36 + i * 72 + 180)}" fill="#111"/>`;
+  }
+  s += `<polygon points="${pent(12, 12, 4.6, 0)}" fill="#111" stroke="#111" stroke-width=".6" stroke-linejoin="round"/>`;
+  s += '<path d="M6 5.5a8.6 8.6 0 0 1 4-2.4" stroke="#fff" stroke-width="1.1" fill="none" opacity=".8" stroke-linecap="round"/>';
+  return SVG(s);
+}
 const IC = {
-  gol: SVG('<circle cx="12" cy="12" r="10.5" fill="#fff" stroke="#111" stroke-width="1.2"/><polygon points="12,7.6 15.6,10.2 14.2,14.4 9.8,14.4 8.4,10.2" fill="#111"/><path d="M12 7.6V2.6M15.6 10.2L20.4 8.6M14.2 14.4L17.6 19M9.8 14.4L6.4 19M8.4 10.2L3.6 8.6" stroke="#111" stroke-width="1" fill="none"/>'),
-  ass: SVG('<path d="M4 4.5h5.5l1.2 7.2 8.3 1.5c1.6.3 2.5 1.3 2.5 2.8V18H4z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/><path d="M4 18h17" stroke="#111" stroke-width="1.4"/>'),
-  am: SVG('<rect x="6.5" y="3" width="11" height="18" rx="2" fill="#facc15" stroke="#111" stroke-width=".8"/>'),
-  ve: SVG('<rect x="6.5" y="3" width="11" height="18" rx="2" fill="#ef4444" stroke="#111" stroke-width=".8"/>'),
+  gol: ballSvg(),
+  ass: SVG('<path d="M2.5 5.5h6.2l.5 5.6c.1 1.3 1 2.2 2.4 2.6l7.4 2c1.9.5 2.9 1.7 2.9 3.4v.4H2.5z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/><rect x="2.5" y="17.6" width="20.8" height="2" rx="1" fill="#111"/><rect x="5" y="19.6" width="1.8" height="2.4" rx=".6" fill="#111"/><rect x="9.4" y="19.6" width="1.8" height="2.4" rx=".6" fill="#111"/><rect x="16" y="19.6" width="1.8" height="2.4" rx=".6" fill="#111"/><rect x="20.2" y="19.6" width="1.8" height="2.4" rx=".6" fill="#111"/><path d="M10.6 11.4l2.2-1.3M12.6 12.7l2.2-1.3M14.6 14l2.2-1.3" stroke="#111" stroke-width="1" stroke-linecap="round"/><path d="M4.6 7.6v6" stroke="#cbd5e1" stroke-width="1.2" stroke-linecap="round"/>'),
+  am: SVG('<g transform="rotate(8 12 12)"><rect x="6" y="2.6" width="12" height="18.8" rx="2.4" fill="#facc15" stroke="#a16207" stroke-width="1"/><rect x="7.7" y="4.3" width="2.8" height="15" rx="1.2" fill="#fff" opacity=".4"/></g>'),
+  ve: SVG('<g transform="rotate(8 12 12)"><rect x="6" y="2.6" width="12" height="18.8" rx="2.4" fill="#ef4444" stroke="#7f1d1d" stroke-width="1"/><rect x="7.7" y="4.3" width="2.8" height="15" rx="1.2" fill="#fff" opacity=".35"/></g>'),
   arb: SVG('<rect x="6" y="3" width="12" height="11" rx="1" fill="#e5e7eb"/><rect x="3" y="13.5" width="18" height="3.2" rx="1.6" fill="#e5e7eb"/><rect x="6" y="10" width="12" height="2.2" fill="#111"/>'),
   vot: SVG('<path d="M3 20.5h18M3.5 3v17.5" stroke="#94a3b8" stroke-width="1.6" fill="none"/><polyline points="5.5,16 10,10.5 14,13.5 20,6" fill="none" stroke="#facc15" stroke-width="2.4" stroke-linejoin="round"/>'),
   jog: SVG('<circle cx="12" cy="12" r="10" fill="#22c55e"/><circle cx="12" cy="9.5" r="3.2" fill="#fff"/><path d="M6.5 19c1-3 3-4.5 5.5-4.5s4.5 1.5 5.5 4.5" fill="#fff"/>'),
   tec: SVG('<rect x="5" y="4" width="14" height="17" rx="2" fill="#f97316"/><rect x="9" y="2.5" width="6" height="3" rx="1" fill="#e5e7eb"/><path d="M8 10h8M8 14h8" stroke="#fff" stroke-width="1.4"/>'),
   star: SVG('<polygon points="12,3 14.6,9 21,9.3 16,13.3 17.7,19.6 12,16.2 6.3,19.6 8,13.3 3,9.3 9.4,9" fill="#facc15"/>'),
   heart: SVG('<path d="M12 21s-7.5-4.6-9.5-9C1.2 8.4 3.2 4.5 7 4.5c2 0 3.5 1.2 5 3 1.5-1.8 3-3 5-3 3.8 0 5.8 3.9 4.5 7.5C19.5 16.4 12 21 12 21z" fill="#f43f5e"/>'),
-  trofeu: SVG('<path d="M7 4h10v4a5 5 0 0 1-10 0z" fill="#facc15"/><path d="M5 5H3v2a4 4 0 0 0 4 4M19 5h2v2a4 4 0 0 1-4 4M10 14h4v4h2v2H8v-2h2z" fill="#facc15"/>')
+  trofeu: SVG('<path d="M7 4h10v4a5 5 0 0 1-10 0z" fill="#facc15"/><path d="M5 5H3v2a4 4 0 0 0 4 4M19 5h2v2a4 4 0 0 1-4 4M10 14h4v4h2v2H8v-2h2z" fill="#facc15"/>'),
+  lock: SVG('<rect x="5" y="10.5" width="14" height="10" rx="2" fill="#64748b"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="#64748b" stroke-width="2"/>')
 };
 const icon = k => IC[k] || '';
 function badges(s) {
@@ -83,7 +99,7 @@ const initial = p => (dname(p) || '?').trim().charAt(0).toUpperCase();
 const pad = n => String(n).padStart(2, '0');
 const fmt = s => { s = Math.floor(s); return pad(Math.floor(s / 60)) + ':' + pad(s % 60); };
 const avatar = (p, cls = '') => p.photo
-  ? `<img class="av ${cls}" src="${p.photo}" alt="">`
+  ? `<img class="av ${cls}" src="${p.photo}" alt="${esc(p.name || '')}">`
   : `<span class="av ${cls}">${esc(initial(p))}</span>`;
 const otherTeam = t => t === 'A' ? 'B' : 'A';
 const teamOf = t => (db.teams[t] && db.teams[t].nome) || 'Time ' + t;
@@ -91,25 +107,10 @@ const notaTxt = n => n == null ? '—' : n.toFixed(1);
 const nameOf = id => { const p = findP(id); return p ? dname(p) : '—'; };
 const dev = () => device();
 function pickBtn(p, id) {
-  return `<button class="pick" data-id="${esc(id)}">${avatar(p, 'sm')}<span>${esc(dname(p))}<small>#${p.shirt} · ${esc(p.pos)}</small></span></button>`;
+  return `<button class="pick" data-id="${esc(id)}">${avatar(p, 'md')}<span>${esc(dname(p))}<small>#${p.shirt} · ${esc(p.pos)}</small></span></button>`;
 }
 function bindPick(scope, fn) {
   document.querySelectorAll(`${scope} [data-id]`).forEach(b => { b.onclick = () => fn(b.dataset.id); });
-}
-const PELES = ['#f1c27d','#e0ac69','#c68642','#8d5524','#ffdbac'];
-const CABELOS = ['#1c1917','#3f2a1d','#78350f','#0f0f0f','#a16207'];
-function fakeFoto(num, cor) {
-  const pele = pick(PELES), cab = pick(CABELOS);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-    <rect width="100" height="100" fill="#1e293b"/>
-    <path d="M14 100 Q16 64 50 62 Q84 64 86 100Z" fill="${cor}"/>
-    <rect x="44" y="52" width="12" height="12" fill="${pele}"/>
-    <circle cx="50" cy="38" r="17" fill="${pele}"/>
-    <path d="M33 36 Q50 12 67 36 Q62 24 50 24 Q38 24 33 36Z" fill="${cab}"/>
-    <circle cx="44" cy="39" r="2" fill="#111"/><circle cx="56" cy="39" r="2" fill="#111"/>
-    ${num ? `<text x="50" y="92" font-size="18" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="bold">${num}</text>` : ''}
-  </svg>`;
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 function toast(msg, type = '') {
   const t = document.createElement('div');
@@ -120,19 +121,88 @@ function toast(msg, type = '') {
 }
 function openModal(html) { $('modalBody').innerHTML = html; $('modal').showModal(); }
 function closeModal() { $('modal').close(); }
+/* Foto nítida: 280px, qualidade alta, quadrada (corta o centro) */
 function compress(file) {
   return new Promise(res => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const s = Math.min(1, 160 / Math.max(img.width, img.height));
+      const S = 280;
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2, sy = (img.height - side) / 2;
+      const out = Math.min(S, side);
       const c = document.createElement('canvas');
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      c.width = out; c.height = out;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, out, out);
       URL.revokeObjectURL(url);
-      res(c.toDataURL('image/jpeg', 0.7));
+      res(c.toDataURL('image/jpeg', 0.82));
     };
     img.onerror = () => { URL.revokeObjectURL(url); res(null); };
+    img.src = url;
+  });
+}
+
+
+/* ===================== EDITOR DE FOTO (enquadrar em círculo) ===================== */
+let pendFoto = null, pendTec = null;
+function photoEditor(file) {
+  return new Promise(res => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => { URL.revokeObjectURL(url); res(null); };
+    img.onload = () => {
+      const S = 280;
+      const base = Math.max(S / img.width, S / img.height);
+      let zoom = 1, ox = (S - img.width * base) / 2, oy = (S - img.height * base) / 2;
+      openModal(`<h3>Ajuste sua foto</h3>
+        <p class="muted">Arraste para enquadrar e use o zoom. O círculo é o que vai aparecer.</p>
+        <div class="crop-wrap"><canvas id="crCv" width="${S}" height="${S}"></canvas><div class="crop-mask"></div></div>
+        <label>Zoom<input type="range" id="crZ" min="1" max="3" step="0.01" value="1"></label>
+        <div class="row wrap"><button class="btn-small" id="crOk">Usar foto</button><button class="btn-ghost" id="crNo">Cancelar</button></div>`);
+      const cv = $('crCv'), ctx = cv.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      const clamp = () => {
+        const w = img.width * base * zoom, h = img.height * base * zoom;
+        ox = Math.min(0, Math.max(S - w, ox)); oy = Math.min(0, Math.max(S - h, oy));
+      };
+      const draw = () => {
+        clamp();
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, S, S);
+        ctx.drawImage(img, ox, oy, img.width * base * zoom, img.height * base * zoom);
+      };
+      draw();
+      $('crZ').oninput = () => {
+        const k = base * zoom;
+        const cx = (S / 2 - ox) / k, cy = (S / 2 - oy) / k;
+        zoom = +$('crZ').value;
+        ox = S / 2 - cx * base * zoom; oy = S / 2 - cy * base * zoom;
+        draw();
+      };
+      let drag = null;
+      cv.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY }; cv.setPointerCapture(e.pointerId); };
+      cv.onpointermove = e => {
+        if (!drag) return;
+        const f = S / cv.clientWidth;
+        ox += (e.clientX - drag.x) * f; oy += (e.clientY - drag.y) * f;
+        drag = { x: e.clientX, y: e.clientY };
+        draw();
+      };
+      cv.onpointerup = cv.onpointercancel = () => { drag = null; };
+      let done = false;
+      const onClose = () => finish(null);
+      const finish = v => {
+        if (done) return; done = true;
+        URL.revokeObjectURL(url);
+        $('modal').removeEventListener('close', onClose);
+        if ($('modal').open) closeModal();
+        res(v);
+      };
+      $('modal').addEventListener('close', onClose);
+      $('crOk').onclick = () => finish(cv.toDataURL('image/jpeg', 0.85));
+      $('crNo').onclick = () => finish(null);
+    };
     img.src = url;
   });
 }
@@ -146,9 +216,10 @@ function defaultDb() {
     pinsUsed: {},
     teams: { A: emptyTeam(), B: emptyTeam() },
     matches: [],
-    votes: {},       // chave (pre-ID ou ID da partida) -> { device: { picks: { playerId: nota }, naoViu?: bool } }
-    comments: [],    // {id, text, at, device, likes: { h: [devices], g: [devices] }}
+    votes: {},
+    comments: [],
     escMod: 'Campo',
+    musica: { pausada: false, mudo: false },
     tutorialDone: false
   };
 }
@@ -168,7 +239,6 @@ function normalize(d) {
   return out;
 }
 let db = defaultDb();
-let synced = false;
 function save() {
   const clean = JSON.parse(JSON.stringify(db));
   setDoc(STATE_REF, clean).catch(() => toast('Sem conexão com o banco. Tente de novo.', 'bad'));
@@ -202,7 +272,6 @@ function failAttempt() {
   localStorage.setItem(ATTK, JSON.stringify(s));
 }
 function validPin(pin, lista) {
-  if (TESTE) return null;
   const l = lockSecs();
   if (l) return `Muitas tentativas. Aguarde ${l}s.`;
   if (!lista.includes(pin)) { failAttempt(); return 'PIN inválido para este perfil.'; }
@@ -314,13 +383,22 @@ function preVotes() {
   if (!m) return {};
   return (db.votes['pre-' + m.id] || {})[dev()] || { picks: {} };
 }
+/* Cada aparelho vota UMA vez por fase (antes ou depois do jogo) */
+function jaVotou() {
+  if (preState() === 'aberta') return Object.keys(preVotes().picks || {}).length > 0;
+  return postState() === 'votou';
+}
+let fanAssistiu = false;
+function votacaoAberta() {
+  return preState() === 'aberta' || (postState() === 'post' && fanAssistiu);
+}
 function votePre(pid, nota) {
   const m = cur(); if (!m) return;
   const key = 'pre-' + m.id;
   if (!db.votes[key]) db.votes[key] = {};
   if (!db.votes[key][dev()]) db.votes[key][dev()] = { picks: {} };
   const v = db.votes[key][dev()];
-  if (v.picks[pid] != null) return toast('Você já votou neste jogador.', 'bad');
+  if (Object.keys(v.picks).length) return toast('Você já votou antes deste jogo.', 'bad');
   v.picks[pid] = nota;
   save();
   toast('Voto registrado!', 'ok');
@@ -328,6 +406,7 @@ function votePre(pid, nota) {
 function votePost(pid, nota) {
   const lf = lastFinished(); if (!lf) return;
   if (!db.votes[lf.id]) db.votes[lf.id] = {};
+  if (db.votes[lf.id][dev()]) return toast('Você já votou neste jogo.', 'bad');
   db.votes[lf.id][dev()] = { picks: { [pid]: nota } };
   save();
   toast('Voto registrado!', 'ok');
@@ -339,7 +418,6 @@ function voteNaoViu() {
   save();
   toast('Ok! Você volta no próximo jogo.', 'ok');
 }
-/* Contador: soma os votos de todas as fases. Nota oficial: só a votação depois do jogo */
 function votosDe(pid) {
   let n = 0, soma = 0, qtd = 0;
   Object.entries(db.votes).forEach(([key, mv]) => {
@@ -352,7 +430,7 @@ function votosDe(pid) {
   return { n, media: qtd ? soma / qtd : null };
 }
 
-/* ===================== ESTATÍSTICAS E CONQUISTAS ===================== */
+/* ===================== ESTATÍSTICAS ===================== */
 function statsOf(pid) {
   const s = { gols: 0, ass: 0, am: 0, ve: 0, jogos: 0, notaTec: null, notaFan: null, nota: null, votos: 0 };
   db.matches.forEach(m => {
@@ -372,7 +450,6 @@ function statsOf(pid) {
   return s;
 }
 const PONTOS = { goal: 3, yellow: -1, red: -3 };
-/* Ranking no período: 'pts' (craque) ou 'ass' (garçom) */
 function rankingPeriodo(dias, tipo) {
   const corte = Date.now() - dias * 86400000;
   const pts = {};
@@ -389,20 +466,58 @@ function rankingPeriodo(dias, tipo) {
   const arr = Object.entries(pts).filter(([id, v]) => v > 0 && findP(id)).sort((a, b) => b[1] - a[1]);
   return arr.length ? { p: findP(arr[0][0]), v: arr[0][1] } : null;
 }
-function conquistasOf(p) {
-  const lista = [...(p.conq || [])];
-  const g = statsOf(p.id).gols;
-  if (g >= 10) lista.push('10 gols');
-  if (g >= 50) lista.push('50 gols');
-  if (g >= 300) lista.push('300 gols');
-  const cs = rankingPeriodo(7, 'pts'), cm = rankingPeriodo(30, 'pts');
-  const gs = rankingPeriodo(7, 'ass'), gm = rankingPeriodo(30, 'ass');
-  if (cs && cs.p.id === p.id) lista.push('Craque da semana');
-  if (cm && cm.p.id === p.id) lista.push('Craque do mês');
-  if (gs && gs.p.id === p.id) lista.push('Garçom da semana');
-  if (gm && gm.p.id === p.id) lista.push('Garçom do mês');
-  return lista;
+
+/* ===================== CONQUISTAS ===================== */
+function aggs(pid) {
+  const a = { gols: 0, ass: 0, jogos: 0, maxG: 0, maxA: 0, clean: 0, semCartao: 0, craque: 0 };
+  db.matches.forEach(m => {
+    const ms = matchStats(m, pid);
+    a.gols += ms.gols; a.ass += ms.ass;
+    a.maxG = Math.max(a.maxG, ms.gols); a.maxA = Math.max(a.maxA, ms.ass);
+    const jogou = m.roster && (m.roster.A.includes(pid) || m.roster.B.includes(pid));
+    if (jogou && m.status === 'finished') {
+      a.jogos++;
+      if (!ms.am && !ms.ve) a.semCartao++;
+      const sc = scoreOf(m);
+      ['A','B'].forEach(t => { if (m.starters && m.starters[t][0] === pid && sc[otherTeam(t)] === 0) a.clean++; });
+      const c = craqueDoJogo(m);
+      if (c && c.p.id === pid) a.craque++;
+    }
+  });
+  return a;
 }
+const periodo = (dias, tipo) => (a, p) => { const r = rankingPeriodo(dias, tipo); return r && r.p.id === p.id ? 1 : 0; };
+const ACH = [
+  { id: 'estreante', nome: 'Estreante', desc: 'Criar o perfil', ic: 'jog', meta: 1, val: () => 1 },
+  { id: 'gol1', nome: 'Primeiro gol', desc: 'Marcar 1 gol', ic: 'gol', meta: 1, val: a => a.gols },
+  { id: 'gols5', nome: '5 gols', desc: 'Marcar 5 gols no total', ic: 'gol', meta: 5, val: a => a.gols },
+  { id: 'gols10', nome: '10 gols', desc: 'Marcar 10 gols no total', ic: 'gol', meta: 10, val: a => a.gols },
+  { id: 'gols50', nome: '50 gols', desc: 'Marcar 50 gols no total', ic: 'gol', meta: 50, val: a => a.gols },
+  { id: 'gols300', nome: 'Lenda', desc: 'Marcar 300 gols no total', ic: 'trofeu', meta: 300, val: a => a.gols },
+  { id: 'hat', nome: 'Hat-trick', desc: '3 gols na mesma partida', ic: 'gol', meta: 3, val: a => a.maxG },
+  { id: 'poker', nome: 'Poker', desc: '4 gols na mesma partida', ic: 'gol', meta: 4, val: a => a.maxG },
+  { id: 'ass1', nome: 'Primeira assistência', desc: 'Dar 1 assistência', ic: 'ass', meta: 1, val: a => a.ass },
+  { id: 'ass5', nome: 'Garçom', desc: 'Dar 5 assistências', ic: 'ass', meta: 5, val: a => a.ass },
+  { id: 'ass10', nome: 'Garçom de ouro', desc: 'Dar 10 assistências', ic: 'ass', meta: 10, val: a => a.ass },
+  { id: 'chuva', nome: 'Chuva de passes', desc: '3 assistências na mesma partida', ic: 'ass', meta: 3, val: a => a.maxA },
+  { id: 'jogos5', nome: 'Presença', desc: 'Jogar 5 partidas', ic: 'jog', meta: 5, val: a => a.jogos },
+  { id: 'jogos20', nome: 'Veterano', desc: 'Jogar 20 partidas', ic: 'jog', meta: 20, val: a => a.jogos },
+  { id: 'craque1', nome: 'Craque do jogo', desc: 'Ser o craque de uma partida', ic: 'star', meta: 1, val: a => a.craque },
+  { id: 'craque5', nome: 'Craque de 5 jogos', desc: 'Ser o craque de 5 partidas', ic: 'star', meta: 5, val: a => a.craque },
+  { id: 'muralha', nome: 'Muralha', desc: 'Goleiro: terminar um jogo sem sofrer gol', ic: 'tec', meta: 1, val: a => a.clean },
+  { id: 'fair', nome: 'Fair play', desc: 'Jogar 5 partidas sem cartão', ic: 'arb', meta: 5, val: a => a.semCartao },
+  { id: 'popular', nome: 'Popular', desc: 'Receber 10 votos da torcida', ic: 'vot', meta: 10, val: (a, p) => votosDe(p.id).n },
+  { id: 'cs', nome: 'Craque da semana', desc: 'Liderar os pontos da semana', ic: 'trofeu', meta: 1, val: periodo(7, 'pts') },
+  { id: 'cm', nome: 'Craque do mês', desc: 'Liderar os pontos do mês', ic: 'trofeu', meta: 1, val: periodo(30, 'pts') },
+  { id: 'gs', nome: 'Garçom da semana', desc: 'Mais assistências na semana', ic: 'ass', meta: 1, val: periodo(7, 'ass') },
+  { id: 'gm', nome: 'Garçom do mês', desc: 'Mais assistências no mês', ic: 'ass', meta: 1, val: periodo(30, 'ass') }
+];
+function achievementsOf(p) {
+  const a = aggs(p.id);
+  return ACH.map(x => { const v = x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
+}
+const trofeus = p => achievementsOf(p).filter(x => x.ok).length;
+const trophyTag = n => `<span class="trophy-count">${icon('trofeu')}<b>${n}</b></span>`;
 
 /* ===================== GOLEIROS ===================== */
 function goleirosStats() {
@@ -452,8 +567,8 @@ function orderedRoster(m, team) {
 /* ===================== ROTAS ===================== */
 let homeTab = 'entrar';
 let voteSel = null;
-let refTeam = 'A';
 let cdTimer = null;
+let perfilTab = 'perfil';
 
 function route() {
   const h = location.hash.replace('#/', '') || 'inicio';
@@ -473,8 +588,6 @@ function syncLive() {
   const m = cur();
   $('liveBadge').classList.toggle('hidden', !(m && m.status === 'live'));
 }
-
-/* ===================== TEMA ===================== */
 function applyTheme() {
   document.body.classList.toggle('light', localStorage.getItem(THEMEK) === 'light');
 }
@@ -502,11 +615,10 @@ function renderStatusCard() {
     : '<p class="muted">Nenhum jogo cadastrado ainda.</p>');
 }
 function renderQuem() {
-  const lf = lastFinished();
   const votaram = new Set();
   Object.values(db.votes).forEach(mv => Object.keys(mv).forEach(d => votaram.add(d)));
   const rows = [
-    ...db.players.map(p => ({ n: dname(p), r: 'Jogador · ' + teamOf(p.team), p, ic: icon('jog') })),
+    ...db.players.map(p => ({ n: p.name, r: 'Jogador · ' + teamOf(p.team), p, ic: icon('jog') })),
     ...db.techs.map(t => ({ n: t.name, r: 'Técnico · ' + teamOf(t.team), p: t, ic: icon('tec') })),
     ...(db.ref ? [{ n: db.ref.name, r: 'Árbitro', p: db.ref, ic: icon('arb') }] : []),
     ...db.fans.map(f => ({ n: f.name, r: 'Torcedor', p: f, ic: icon('vot') }))
@@ -525,8 +637,8 @@ function renderQuem() {
     <div class="card">
       <h3>Todos cadastrados</h3>
       <div class="list">${rows.map(r => `
-        <div class="item">${r.p.photo ? avatar(r.p, 'sm') : `<span class="av sm">${esc((r.n || '?')[0].toUpperCase())}</span>`}
-          <div><b>${esc(r.n)}</b><small>${r.ic} ${esc(r.r)}</small></div></div>`).join('') || '<p class="muted">Ninguém cadastrado ainda.</p>'}
+        <div class="item">${r.p.photo ? avatar(r.p, 'md') : `<span class="av md">${esc((r.n || '?')[0].toUpperCase())}</span>`}
+          <div><b>${esc(r.n)}</b>${r.p.nick ? ` <span class="muted">“${esc(r.p.nick)}”</span>` : ''}<small>${r.ic} ${esc(r.r)}</small></div></div>`).join('') || '<p class="muted">Ninguém cadastrado ainda.</p>'}
       </div>
     </div>`;
 }
@@ -536,7 +648,7 @@ function pod(list, valor, ic, rotulo) {
   return `<div class="podium">${ord.map(r => {
     const first = list.indexOf(r) === 0;
     return `<div class="pod ${first ? 'first' : ''}">
-      <div>${avatar(r.p, 'sm')}</div>
+      <div>${avatar(r.p, 'md')}</div>
       <div class="ico-row">${ic}</div>
       <b>${esc(dname(r.p))}</b>
       <div class="n">${valor(r)}</div>
@@ -593,9 +705,9 @@ function renderCraques() {
         <tbody>${tabela.map((r, i) => `
           <tr>
             <td class="neon">${i + 1}</td>
-            <td><div class="who">${avatar(r.p, 'sm')}<div>
+            <td><div class="who">${avatar(r.p, 'md')}<div>
               <b>${esc(dname(r.p))}</b>
-              <small class="muted" style="display:block">${esc(teamOf(r.p.team))} · ${esc(r.p.pos)} · #${r.p.shirt}</small>
+              <small class="muted" style="display:block">${r.p.nick ? esc(r.p.name) + ' · ' : ''}${esc(teamOf(r.p.team))} · ${esc(r.p.pos)} · #${r.p.shirt}</small>
             </div></div></td>
             <td class="c">${r.s.jogos}</td>
             <td class="c"><b>${r.s.gols}</b></td>
@@ -639,6 +751,35 @@ function tabelaJogos() {
     ${fin.length ? `<div class="tablewrap"><table><thead><tr><th>Data</th><th>Placar</th><th>Modalidade</th></tr></thead><tbody>${jogos}</tbody></table></div>`
       : '<p class="muted">Nenhum jogo encerrado ainda.</p>'}`;
 }
+/* Cartão da escalação de um time (usado no Início e no perfil do jogador) */
+function lineupCard(m, t) {
+  const mod = m ? m.info.mod : curMod();
+  const coords = slotsOf(formOf(m, t), mod);
+  const ids = startersOf(m, t) || [];
+  const tec = db.techs.find(x => x.team === t);
+  const itens = ids.map((id, i) => ({ p: findP(id), c: coords[i] })).filter(x => x.p && x.c).map(({ p, c }) => {
+    const s = statsOf(p.id);
+    const nota = s.nota;
+    const cls = nota != null && nota >= 70 ? 'ok' : 'warn';
+    return `<div class="pl" style="left:${c.x}%;top:${c.y}%">
+      ${nota != null ? `<span class="nota ${cls}">${(nota / 10).toFixed(2).replace('.', ',')}</span>` : ''}
+      ${avatar(p, 'dot')}
+      <div class="pbd">${badges(s)}</div>
+      <div class="pn">${p.shirt} ${esc(dname(p))}</div>
+      ${p.nick ? `<div class="pf">${esc(p.name)}</div>` : ''}
+    </div>`;
+  }).join('');
+  const banco = rosterOf(m, t).map(findP).filter(p => p && !ids.includes(p.id));
+  return `<div class="card">
+    <div class="lineup-title">
+      ${tec ? avatar(tec, 'md') : '<span class="av md">?</span>'}
+      <div><h3 style="margin:0">${esc(teamOf(t))} · ${esc(formOf(m, t))}</h3>
+      <small>Técnico: ${esc(tec ? tec.name : 'ainda não cadastrado')}</small></div>
+    </div>
+    <div class="pitch-esc">${itens || '<p style="position:absolute;top:45%;width:100%;text-align:center;color:#fff">Escalação ainda não montada</p>'}</div>
+    ${banco.length ? '<h3>Banco</h3>' + banco.map(p => `<div class="lu-row">${avatar(p, 'md')}<div><b>${esc(dname(p))}</b>${p.nick ? `<small class="muted" style="display:block">${esc(p.name)}</small>` : ''}</div><span class="shirt">${p.shirt}</span></div>`).join('') : ''}
+  </div>`;
+}
 function renderEscalacao() {
   const m = cur() || lastMatch();
   const sc = m ? scoreOf(m) : { A: 0, B: 0 };
@@ -653,34 +794,7 @@ function renderEscalacao() {
       <h3 style="margin-top:12px">Lances</h3>
       ${listaLances(m)}
     </div>` : `<div class="card"><p class="muted">O árbitro ainda não cadastrou o jogo.</p></div>`;
-  const campo = t => {
-    const mod = m ? m.info.mod : curMod();
-    const coords = slotsOf(formOf(m, t), mod);
-    const ids = startersOf(m, t) || [];
-    const tec = db.techs.find(x => x.team === t);
-    const itens = ids.map((id, i) => ({ p: findP(id), c: coords[i] })).filter(x => x.p && x.c).map(({ p, c }) => {
-      const s = statsOf(p.id);
-      const nota = s.nota;
-      const cls = nota != null && nota >= 70 ? 'ok' : 'warn';
-      return `<div class="pl" style="left:${c.x}%;top:${c.y}%">
-        ${nota != null ? `<span class="nota ${cls}">${(nota / 10).toFixed(2).replace('.', ',')}</span>` : ''}
-        ${avatar(p, 'dot')}
-        <div class="pbd">${badges(s)}</div>
-        <div class="pn">${p.shirt} ${esc(dname(p))}</div>
-      </div>`;
-    }).join('');
-    const banco = rosterOf(m, t).map(findP).filter(p => p && !ids.includes(p.id));
-    return `<div class="card">
-      <div class="lineup-title">
-        ${tec ? avatar(tec, 'sm') : '<span class="av sm">?</span>'}
-        <div><h3 style="margin:0">${esc(teamOf(t))} · ${esc(formOf(m, t))}</h3>
-        <small>Técnico: ${esc(tec ? tec.name : 'ainda não cadastrado')}</small></div>
-      </div>
-      <div class="pitch-esc">${itens || '<p style="position:absolute;top:45%;width:100%;text-align:center;color:#fff">Escalação ainda não montada</p>'}</div>
-      ${banco.length ? '<h3>Banco</h3>' + banco.map(p => `<div class="lu-row">${avatar(p, 'sm')}<b>${esc(dname(p))}</b><span class="shirt">${p.shirt}</span></div>`).join('') : ''}
-    </div>`;
-  };
-  $('tab-escalacao').innerHTML = info + `<div class="grid2">${campo('A')}${campo('B')}</div><div class="card">${tabelaJogos()}</div>`;
+  $('tab-escalacao').innerHTML = info + `<div class="grid2">${lineupCard(m, 'A')}${lineupCard(m, 'B')}</div><div class="card">${tabelaJogos()}</div>`;
 }
 function listaLances(m) {
   const ev = m && m.events ? m.events.slice().reverse() : [];
@@ -689,7 +803,7 @@ function listaLances(m) {
     const ic = e.tipo === 'goal' ? icon('gol') : e.tipo === 'yellow' ? icon('am') : icon('ve');
     const label = e.tipo === 'goal' ? 'Gol' : e.tipo === 'yellow' ? 'Amarelo' : 'Vermelho';
     return `<div class="ev"><div><span class="lic">${ic}</span> <b>${label}</b> · ${esc(nameOf(e.jog))}
-      ${e.ass ? ` <span class="muted">(assist. ${esc(nameOf(e.ass))})</span>` : ''}
+      ${e.ass ? ` <span class="muted">(<span class="lic">${icon('ass')}</span> ${esc(nameOf(e.ass))})</span>` : ''}
       <div class="muted" style="font-size:12px">${esc(teamOf(e.team))}${e.note ? ` · <span class="note">${esc(e.note)}</span>` : ''}</div></div>
       <small>${e.min}'</small></div>`;
   }).join('')}</div>`;
@@ -716,38 +830,66 @@ function renderJogador() {
 function renderPerfil(rec) {
   const p = findP(rec.id) || rec;
   const s = statsOf(p.id);
+  const ach = achievementsOf(p);
+  const nTrof = ach.filter(x => x.ok).length;
   const colegas = db.players.filter(x => x.team === p.team && x.id !== p.id);
-  const conq = conquistasOf(p);
-  $('jogPerfil').classList.remove('hidden');
-  $('jogPerfil').innerHTML = `
+  const m = cur() || lastMatch();
+
+  const header = `
     <div class="card">
-      <div class="who" style="gap:16px">
-        ${avatar(p, 'lg')}
-        <div>
+      <div class="prof-head">
+        <div class="prof-photo">${avatar(p, 'xl')}<span class="shirt-tag">#${p.shirt}</span><button class="btn-ghost" data-act="foto">${p.photo ? 'Editar foto' : 'Adicionar foto'}</button></div>
+        <div class="prof-info">
           <h2 style="margin:0">${esc(dname(p))}</h2>
           ${p.nick ? `<p class="muted" style="margin:2px 0">${esc(p.name)}</p>` : ''}
-          <p style="margin:6px 0"><span class="pill">#${p.shirt}</span><span class="pill">${esc(p.pos)}</span><span class="pill">${esc(p.mod)}</span></p>
+          <p style="margin:6px 0"><span class="pill">${esc(p.pos)}</span><span class="pill">${esc(p.mod)}</span></p>
           <p class="muted" style="margin:0">${esc(teamOf(p.team))}</p>
+          <div class="trophy-line">${trophyTag(nTrof)}<span class="muted">${nTrof === 1 ? 'troféu' : 'troféus'}</span></div>
         </div>
       </div>
-      <div class="counts" style="margin-top:16px">
-        <div class="count"><b>${s.gols}</b><span>Gols</span></div>
-        <div class="count"><b>${s.ass}</b><span>Assistências</span></div>
-        <div class="count"><b>${s.am}</b><span>Amarelos</span></div>
-        <div class="count"><b>${s.ve}</b><span>Vermelhos</span></div>
-      </div>
-      <p class="muted" style="margin-top:12px">Votos: <b>${s.votos}</b> · Nota do técnico: <b>${notaTxt(s.notaTec)}</b> · Nota da torcida: <b>${notaTxt(s.notaFan)}</b> · Nota final: <b>${notaTxt(s.nota)}</b></p>
     </div>
-    <div class="card">
-      <h3>Conquistas</h3>
-      ${conq.length ? `<div class="conq">${conq.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : '<p class="muted">Ainda sem conquistas.</p>'}
-    </div>
-    <div class="card">
-      <h3>Elenco de ${esc(teamOf(p.team))}</h3>
-      <div class="picks">${colegas.map(c => `<div class="pick">${avatar(c, 'sm')}<span>${esc(dname(c))}<small>#${c.shirt} · ${esc(c.pos)}</small></span></div>`).join('') || '<p class="muted">Você é o primeiro deste time.</p>'}</div>
+    <div class="ptabs">
+      <button data-ptab="perfil" class="${perfilTab === 'perfil' ? 'on' : ''}">Perfil</button>
+      <button data-ptab="conquistas" class="${perfilTab === 'conquistas' ? 'on' : ''}">Conquistas</button>
+      <button data-ptab="escalacao" class="${perfilTab === 'escalacao' ? 'on' : ''}">Meu time</button>
     </div>`;
+
+  let corpo = '';
+  if (perfilTab === 'perfil') {
+    corpo = `
+      <div class="card">
+        <div class="counts">
+          <div class="count"><span class="cic">${icon('gol')}</span><b>${s.gols}</b><span>Gols</span></div>
+          <div class="count"><span class="cic">${icon('ass')}</span><b>${s.ass}</b><span>Assistências</span></div>
+          <div class="count"><span class="cic">${icon('am')}</span><b>${s.am}</b><span>Amarelos</span></div>
+          <div class="count"><span class="cic">${icon('ve')}</span><b>${s.ve}</b><span>Vermelhos</span></div>
+        </div>
+        <p class="muted" style="margin-top:12px">Votos: <b>${s.votos}</b> · Nota do técnico: <b>${notaTxt(s.notaTec)}</b> · Nota da torcida: <b>${notaTxt(s.notaFan)}</b> · Nota final: <b>${notaTxt(s.nota)}</b></p>
+      </div>
+      <div class="card">
+        <h3>Elenco de ${esc(teamOf(p.team))}</h3>
+        <div class="picks">${colegas.map(c => `<div class="pick">${avatar(c, 'md')}<span>${esc(dname(c))}<small>#${c.shirt} · ${esc(c.pos)}</small></span></div>`).join('') || '<p class="muted">Você é o primeiro deste time.</p>'}</div>
+      </div>`;
+  } else if (perfilTab === 'conquistas') {
+    corpo = `
+      <div class="card">
+        <h3>Conquistas · ${nTrof} de ${ach.length}</h3>
+        <div class="ach-grid">${ach.map(x => `
+          <div class="ach ${x.ok ? 'on' : 'lock'}">
+            <span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span>
+            <div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small>
+              ${x.ok ? '<small class="neon">Desbloqueada</small>'
+                     : `<div class="bar"><i style="width:${Math.min(100, Math.round(x.v / x.meta * 100))}%"></i></div><small>${Math.min(x.v, x.meta)} / ${x.meta}</small>`}
+            </div>
+          </div>`).join('')}
+        </div>
+      </div>`;
+  } else {
+    corpo = lineupCard(m, p.team);
+  }
+  $('jogPerfil').classList.remove('hidden');
+  $('jogPerfil').innerHTML = header + corpo;
 }
-function atualizaSlotPorModalidade() {}
 $('formJog').onsubmit = async e => {
   e.preventDefault();
   if (me()) return toast('Este aparelho já tem cadastro.', 'bad');
@@ -763,9 +905,8 @@ $('formJog').onsubmit = async e => {
   const shirt = +$('cCamisa').value;
   if (db.players.some(p => p.team === team && p.shirt === shirt))
     return toast(`A camisa ${shirt} já é de outro jogador do ${teamOf(team)}.`, 'bad');
-  let photo = null;
-  const f = $('cFoto').files[0];
-  if (f && $('cAuth').checked) photo = await compress(f);
+  if (pendFoto && !$('cAuth').checked) return toast('Marque a autorização para usar a foto.', 'bad');
+  const photo = pendFoto || null;
   const novo = {
     id: 'p' + Date.now().toString(36), pin, name: nome, nick: apelido,
     pos: $('cPos').value, mod: $('cMod').value, shirt, team, photo,
@@ -775,6 +916,7 @@ $('formJog').onsubmit = async e => {
   if (pin) db.pinsUsed[pin] = novo.device;
   ['Campo','Quadra'].forEach(mod => { if (membersOf(team, mod).includes(novo.id)) placeAuto(team, novo, mod); });
   save();
+  pendFoto = null;
   toast('Perfil criado! Você ganhou a conquista Estreante.', 'ok');
   renderJogador();
 };
@@ -807,13 +949,12 @@ $('formTec').onsubmit = async e => {
   if (db.techs.some(t => t.team === team)) return toast(`${teamOf(team)} já tem técnico.`, 'bad');
   const nome = $('tNome').value.trim();
   if (!nome) return toast('Informe seu nome.', 'bad');
-  let photo = null;
-  const f = $('tFoto').files[0];
-  if (f) photo = await compress(f);
+  const photo = pendTec || null;
   const d = device();
   db.techs.push({ id: 't' + Date.now().toString(36), pin, name: nome, team, photo, device: d });
   if (pin) db.pinsUsed[pin] = d;
   save();
+  pendTec = null;
   toast('Técnico cadastrado!', 'ok');
   renderTecnico();
 };
@@ -834,7 +975,7 @@ function drawMembers(team, mod) {
   const L = tm(team, mod);
   $('tMembers').innerHTML = membersOf(team, mod).map(findP).filter(Boolean).map(p => {
     const titular = L.slots.includes(p.id);
-    return `<div class="pick ${titular ? 'on' : ''}">${avatar(p, 'sm')}
+    return `<div class="pick ${titular ? 'on' : ''}">${avatar(p, 'md')}
       <span>${esc(dname(p))}<small>#${p.shirt} · ${esc(p.pos)}${titular ? ' · titular' : ' · banco'}</small></span></div>`;
   }).join('') || `<p class="muted">Nenhum jogador deste time joga ${mod === 'Quadra' ? 'quadra' : 'campo'} ainda.</p>`;
 }
@@ -870,19 +1011,27 @@ function drawRatings(team) {
   $('tRatings').innerHTML = rows.map(p => {
     const v = lf.techRatings && lf.techRatings[p.id] != null ? lf.techRatings[p.id] : 50;
     return `<div class="who" style="margin:8px 0">
-      <span style="width:120px;font-weight:700">${esc(dname(p))}</span>
+      ${avatar(p, 'md')}
+      <span style="width:100px;font-weight:700">${esc(dname(p))}</span>
       <input type="range" min="0" max="100" value="${v}" data-rate="${p.id}" style="flex:1">
       <b style="width:36px;text-align:right">${v}</b></div>`;
   }).join('') || '<p class="muted">Sem jogadores nesta partida.</p>';
 }
+/* Ao tocar numa vaga, mostra primeiro os jogadores que jogam naquela posição */
 function slotModal(team, i, mod) {
   const L = tm(team, mod);
-  const codes = slotsOf(L.formation, mod);
+  const code = slotsOf(L.formation, mod)[i].code;
   const atual = L.slots[i];
-  const cands = membersOf(team, mod).map(findP).filter(p => p && p.id !== atual);
+  const todos = membersOf(team, mod).map(findP).filter(p => p && p.id !== atual);
+  const daPos = todos.filter(p => (COMPAT[p.pos] || []).includes(code))
+    .sort((a, b) => (COMPAT[b.pos][0] === code) - (COMPAT[a.pos][0] === code));
+  const outros = todos.filter(p => !daPos.includes(p));
   openModal(`
-    <h3>Vaga ${codes[i].code}</h3>
-    <div class="grid-names">${cands.map(p => pickBtn(p, p.id)).join('') || '<p class="muted">Ninguém disponível.</p>'}</div>
+    <h3>Vaga ${code}</h3>
+    <p class="muted">Jogadores desta posição</p>
+    <div class="grid-names">${daPos.map(p => pickBtn(p, p.id)).join('') || '<p class="muted">Ninguém cadastrado nesta posição.</p>'}</div>
+    ${outros.length ? `<details><summary class="muted">Outros jogadores do time</summary>
+      <div class="grid-names">${outros.map(p => pickBtn(p, p.id)).join('')}</div></details>` : ''}
     <div class="row wrap">
       <button class="btn-danger" data-id="">Tirar desta vaga</button>
       <button class="btn-ghost" id="mClose">Fechar</button>
@@ -1080,7 +1229,7 @@ function encerrar() {
   if (!confirm('Encerrar a partida? A torcida poderá votar.')) return;
   if (m.status === 'live') m.base = elapsedCur(m);
   m.status = 'finished'; m.startedAt = null;
-  save(); stopTicker(); stopSim();
+  save(); stopTicker();
   toast('Partida encerrada.', 'ok');
 }
 function drawClock() {
@@ -1150,15 +1299,26 @@ function goalConfirm(team, scorer, ass) {
   };
   $('gNo').onclick = closeModal;
 }
-function removeLastGoal(team) {
+/* Tirar gol: o árbitro escolhe qual gol do time será removido */
+function removeGoalModal(team) {
   const m = cur(); if (!m) return toast('Não há jogo em andamento.', 'bad');
-  const gols = (m.events || []).filter(e => e.tipo === 'goal' && e.team === team);
+  const gols = (m.events || []).filter(e => e.tipo === 'goal' && e.team === team).reverse();
   if (!gols.length) return toast(`${teamOf(team)} ainda não tem gols.`, 'bad');
-  const last = gols[gols.length - 1];
-  if (!confirm(`Remover o gol de ${nameOf(last.jog)} (${last.min}')?`)) return;
-  m.events = m.events.filter(e => e.id !== last.id);
-  save();
-  toast('Gol removido.', 'ok');
+  openModal(`<h3>Tirar gol do ${esc(teamOf(team))}</h3><p class="muted">Toque no gol que deve sair.</p>
+    <div class="list">${gols.map(e => `
+      <button class="jrow" data-gid="${e.id}"><span class="lic">${icon('gol')}</span>
+        <span class="jn"><b>${esc(nameOf(e.jog))}</b><small>${e.min}'${e.ass ? ' · assist. ' + esc(nameOf(e.ass)) : ' · sem assistência'}</small></span></button>`).join('')}
+    </div>
+    <button class="btn-ghost" id="mClose" style="margin-top:10px">Cancelar</button>`);
+  document.querySelectorAll('#modalBody [data-gid]').forEach(b => {
+    b.onclick = () => {
+      const e = m.events.find(x => x.id === b.dataset.gid); if (!e) return;
+      if (!confirm(`Remover o gol de ${nameOf(e.jog)} (${e.min}')?`)) return;
+      m.events = m.events.filter(x => x.id !== e.id);
+      save(); closeModal(); toast('Gol removido.', 'ok');
+    };
+  });
+  $('mClose').onclick = closeModal;
 }
 
 /* ===================== ÁRBITRO: ELENCOS, CARTÕES E LANCES ===================== */
@@ -1174,7 +1334,7 @@ function drawRosters() {
 function rowJog(m, r, team) {
   const s = matchStats(m, r.id);
   return `<button class="jrow ${r.tit ? 'tit' : 'ban'}" data-pid="${esc(r.id)}" data-team="${team}">
-    ${avatar(r.p, 'sm')}
+    ${avatar(r.p, 'md')}
     <span class="jn"><b>${esc(dname(r.p))}</b><small>#${r.p.shirt} · ${esc(r.p.pos)} · ${esc(r.code)}</small></span>
     <span class="jb">${badges(s)}</span></button>`;
 }
@@ -1214,7 +1374,7 @@ function drawFeed() {
     <div class="ev">
       <div><span class="lic">${e.tipo === 'goal' ? icon('gol') : e.tipo === 'yellow' ? icon('am') : icon('ve')}</span>
         <b>${e.tipo === 'goal' ? 'Gol' : e.tipo === 'yellow' ? 'Amarelo' : 'Vermelho'}</b> · ${esc(nameOf(e.jog))}
-        ${e.ass ? `<span class="muted">(assist. ${esc(nameOf(e.ass))})</span>` : ''}
+        ${e.ass ? `<span class="muted">(<span class="lic">${icon('ass')}</span> ${esc(nameOf(e.ass))})</span>` : ''}
         <div class="muted" style="font-size:12px">${esc(teamOf(e.team))}</div>
         ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
       </div>
@@ -1283,20 +1443,27 @@ function drawSeguranca() {
       <div><b>${esc(pin)}</b><small>${papel} · ${esc(quem)}</small></div></div>`;
   }).join('') : '<p class="muted">Nenhum PIN usado ainda.</p>';
 }
-function drawRostersAndAll() {
-  drawScore(); drawClock(); drawRosters(); drawFeed(); drawSeguranca(); syncLive();
+function drawAll() {
+  drawScore(); drawClock(); drawRosters(); drawFeed(); drawSeguranca(); drawMusica(); syncLive();
 }
-function drawAll() { drawRostersAndAll(); }
 function setupArbitroEvents() {
   $('btnMaisA').onclick = () => startGoal('A');
   $('btnMaisB').onclick = () => startGoal('B');
-  $('btnMenosA').onclick = () => removeLastGoal('A');
-  $('btnMenosB').onclick = () => removeLastGoal('B');
+  $('btnMenosA').onclick = () => removeGoalModal('A');
+  $('btnMenosB').onclick = () => removeGoalModal('B');
   $('bPlay').onclick = togglePlay;
   $('bInt').onclick = intervalo;
   $('bRec').onclick = recomecar;
   $('bAcr').onclick = acrescimo;
   $('bEnd').onclick = encerrar;
+  $('btnMusPausa').onclick = () => {
+    db.musica = { ...musicaEstado(), pausada: !musicaEstado().pausada };
+    save(); if (musicaCtl) musicaCtl.aplica(); drawMusica();
+  };
+  $('btnMusMudo').onclick = () => {
+    db.musica = { ...musicaEstado(), mudo: !musicaEstado().mudo };
+    save(); if (musicaCtl) musicaCtl.aplica(); drawMusica();
+  };
   $('rosterA').onclick = onRosterClick;
   $('rosterB').onclick = onRosterClick;
   $('feed').onclick = e => {
@@ -1371,29 +1538,6 @@ function proximoMs() {
   const t = new Date(d).getTime();
   return isNaN(t) ? null : t;
 }
-function renderCountdown() {
-  const box = $('cdBox');
-  const ps = preState();
-  if (ps === 'aberta') {
-    const m = cur();
-    const t = m.info.date ? new Date(m.info.date).getTime() : null;
-    box.innerHTML = t
-      ? `<div class="cd-label">Votação antes do jogo fecha em</div><div class="cdbig">${contagem(t - Date.now())}</div>`
-      : '<p class="cd-msg">Votação antes do jogo aberta!</p>';
-    return;
-  }
-  if (ps === 'antes') {
-    const t = new Date(cur().info.date).getTime() - JANELA_PRE_MIN * 60000;
-    box.innerHTML = `<div class="cd-label">Votação antes do jogo abre em</div><div class="cdbig">${contagem(t - Date.now())}</div>`;
-    return;
-  }
-  const t = proximoMs();
-  if (!t) { box.innerHTML = '<p class="cd-msg">Você volta no próximo jogo.</p>'; return; }
-  const diff = t - Date.now();
-  box.innerHTML = diff > 0
-    ? `<div class="cd-label">Próximo jogo em</div><div class="cdbig">${contagem(diff)}</div>`
-    : '<p class="cd-msg">O próximo jogo é agora! Volte para acompanhar.</p>';
-}
 function contagem(ms) {
   if (ms <= 0) return '00:00:00';
   const d = Math.floor(ms / 86400000);
@@ -1402,38 +1546,85 @@ function contagem(ms) {
   const s = Math.floor(ms % 60000 / 1000);
   return (d ? d + 'd ' : '') + pad(h) + ':' + pad(mi) + ':' + pad(s);
 }
+function renderCountdown() {
+  const box = $('cdBox');
+  if (!box) return;
+  const pre = preState();
+  if (pre === 'aberta') {
+    if (jaVotou()) {
+      box.innerHTML = '<p class="cd-msg">Parabéns! Você votou antes do jogo.</p><div class="cd-label">A votação depois do jogo abre quando a partida terminar</div>';
+      return;
+    }
+    const m = cur();
+    const t = m.info.date ? new Date(m.info.date).getTime() : null;
+    box.innerHTML = t
+      ? `<div class="cd-label">Votação antes do jogo fecha em</div><div class="cdbig">${contagem(t - Date.now())}</div>`
+      : '<p class="cd-msg">Votação antes do jogo aberta!</p>';
+    return;
+  }
+  if (pre === 'antes') {
+    const t = new Date(cur().info.date).getTime() - JANELA_PRE_MIN * 60000;
+    box.innerHTML = `<div class="cd-label">Votação antes do jogo abre em</div><div class="cdbig">${contagem(t - Date.now())}</div>`;
+    return;
+  }
+  const t = proximoMs();
+  const diff = t ? t - Date.now() : 0;
+  if (postState() === 'votou') {
+    box.innerHTML = '<p class="cd-msg">Parabéns! Você votou hoje.</p>' + (diff > 0
+      ? `<div class="cd-label">Próximo jogo em</div><div class="cdbig">${contagem(diff)}</div>`
+      : '<div class="cd-label">O próximo jogo ainda não foi marcado. Volte quando o árbitro marcar.</div>');
+    return;
+  }
+  if (!t) { box.innerHTML = '<p class="cd-msg">Você volta no próximo jogo.</p>'; return; }
+  box.innerHTML = diff > 0
+    ? `<div class="cd-label">Próximo jogo em</div><div class="cdbig">${contagem(diff)}</div>`
+    : '<p class="cd-msg">O próximo jogo é agora! Volte para acompanhar.</p>';
+}
 function drawFanColumns() {
   const mine = preVotes().picks || {};
   ['A','B'].forEach(t => {
     const tec = db.techs.find(x => x.team === t);
     $(t === 'A' ? 'fLblA' : 'fLblB').textContent = teamOf(t);
     const jogadores = db.players.filter(p => p.team === t).sort((a, b) => a.shirt - b.shirt);
-    const tecHtml = tec ? `<div class="fan-tec">${avatar(tec, 'sm')}<div><b>${esc(tec.name)}</b><small>Técnico</small></div></div>` : '<p class="muted">Sem técnico cadastrado.</p>';
+    const tecHtml = tec ? `<div class="fan-tec">${avatar(tec, 'md')}<div><b>${esc(tec.name)}</b><small>Técnico</small></div></div>` : '<p class="muted">Sem técnico cadastrado.</p>';
     $(t === 'A' ? 'fColA' : 'fColB').innerHTML = tecHtml + (jogadores.length
       ? jogadores.map(p => {
           const v = votosDe(p.id);
-          const ja = ps() === 'aberta' && mine[p.id] != null;
+          const ja = preState() === 'aberta' && mine[p.id] != null;
           const sel = voteSel === p.id ? ' sel' : '';
-          return `<button class="fan-row${sel}${ja ? ' ja' : ''}" data-pid="${esc(p.id)}">${avatar(p, 'sm')}
-            <span class="fn"><b>#${p.shirt} ${esc(dname(p))}</b><small>${esc(p.pos)}${ja ? ' · você já votou' : ''}</small></span>
+          return `<button class="fan-row${sel}${ja ? ' ja' : ''}" data-pid="${esc(p.id)}">${avatar(p, 'lgv')}
+            <span class="fn"><b>#${p.shirt} ${esc(dname(p))}</b>
+              <small>${p.nick ? esc(p.name) + ' · ' : ''}${esc(p.pos)}${ja ? ' · seu voto' : ''}</small></span>
+            ${trophyTag(trofeus(p))}
             <span class="vc ${v.n ? '' : 'zero'}">${v.n}</span></button>`;
         }).join('')
       : '<p class="muted">Nenhum jogador neste time ainda.</p>');
   });
 }
-function ps() { return preState(); }
 function drawFanRank() {
   const ordenado = db.players.map(p => ({ p, v: votosDe(p.id) })).sort((a, b) => b.v.n - a.v.n || (b.v.media || 0) - (a.v.media || 0));
   $('fRank').innerHTML = ordenado.length
     ? `<table><thead><tr><th>#</th><th>Jogador</th><th>Time</th><th class="c">Votos</th><th class="c">Nota da torcida</th></tr></thead><tbody>
         ${ordenado.map((r, i) => `<tr>
           <td class="neon">${i + 1}</td>
-          <td><b>${esc(dname(r.p))}</b> <span class="muted">#${r.p.shirt}</span></td>
+          <td><div class="who">${avatar(r.p, 'md')}<div><b>${esc(r.p.name)}</b>${r.p.nick ? ` <span class="muted">“${esc(r.p.nick)}”</span>` : ''} <span class="muted">#${r.p.shirt}</span></div></div></td>
           <td>${esc(teamOf(r.p.team))}</td>
           <td class="c"><b>${r.v.n}</b></td>
           <td class="c">${r.v.media == null ? '—' : r.v.media.toFixed(1)}</td></tr>`).join('')}
       </tbody></table>`
     : '<p class="muted">Nenhum jogador cadastrado ainda.</p>';
+}
+function selCard(pid) {
+  const p = findP(pid);
+  if (!p) return 'Toque num jogador acima para escolhê-lo.';
+  const lista = achievementsOf(p).filter(x => x.ok);
+  return `<div class="sel-card">${avatar(p, 'xl')}
+    <div>
+      <b style="font-size:17px">${esc(p.name)}</b>${p.nick ? `<div class="muted">“${esc(p.nick)}”</div>` : ''}
+      <div>#${p.shirt} · ${esc(p.pos)} · ${esc(teamOf(p.team))}</div>
+      <div class="trophy-line">${trophyTag(lista.length)}<span class="muted">${lista.length === 1 ? 'troféu' : 'troféus'}</span></div>
+      ${lista.length ? `<div class="conq mini">${lista.slice(0, 4).map(x => `<span>${esc(x.nome)}</span>`).join('')}</div>` : ''}
+    </div></div>`;
 }
 function renderTorcida() {
   const r = me();
@@ -1445,17 +1636,17 @@ function renderTorcida() {
     ? `<p><b>${esc(teamOf('A'))} ${scoreOf(m).A} x ${scoreOf(m).B} ${esc(teamOf('B'))}</b> <span class="muted">· ${esc(statusTxt(m))}</span></p>${listaLances(m)}`
     : '<p class="muted">Ainda não há jogo cadastrado.</p>';
   $('fQ').classList.add('hidden');
-  $('fVote').classList.add('hidden');
   const pre = preState();
   const post = postState();
   if (pre === 'aberta') {
-    $('fStatus').innerHTML = 'Votação antes do jogo: toque num jogador e dê a nota. Cada jogador pode ser votado uma vez.';
-    $('fVote').classList.toggle('hidden', !voteSel);
+    $('fStatus').textContent = jaVotou()
+      ? 'Parabéns! Seu voto antes do jogo foi registrado.'
+      : 'Votação antes do jogo: toque num jogador e dê a nota. Você vota uma vez.';
     $('fVoteTitulo').textContent = 'Votação antes do jogo';
   } else if (post === 'post') {
-    $('fStatus').textContent = 'Partida encerrada. Você assistiu o jogo?';
-    $('fQ').classList.remove('hidden');
     $('fVoteTitulo').textContent = 'Votação depois do jogo';
+    if (fanAssistiu) $('fStatus').textContent = 'Escolha um jogador e dê a nota. Você vota uma vez.';
+    else { $('fStatus').textContent = 'Partida encerrada. Você assistiu o jogo?'; $('fQ').classList.remove('hidden'); }
   } else if (post === 'votou') {
     $('fStatus').textContent = 'Você já votou depois deste jogo. Obrigado!';
   } else if (post === 'naoviu') {
@@ -1467,7 +1658,9 @@ function renderTorcida() {
   } else {
     $('fStatus').textContent = 'Os times estão aqui. A votação abre quando o próximo jogo for marcado.';
   }
-  if (post === 'post' && $('fVote').classList.contains('hidden') === false) {}
+  const mostra = !!voteSel && votacaoAberta() && !jaVotou();
+  $('fVote').classList.toggle('hidden', !mostra);
+  if (mostra) $('fEscolhido').innerHTML = selCard(voteSel);
   drawFanColumns();
   drawFanRank();
   renderCountdown();
@@ -1483,31 +1676,31 @@ function setupTorcidaEvents() {
     save(); toast('Bem-vindo!', 'ok');
   };
   $('btnSim').onclick = () => {
-    $('fQ').classList.add('hidden');
-    $('fVote').classList.remove('hidden');
-    $('fStatus').textContent = 'Escolha um jogador e dê a nota.';
+    fanAssistiu = true;
+    renderTorcida();
   };
   $('btnNao').onclick = voteNaoViu;
   document.addEventListener('click', e => {
     const b = e.target.closest('.fan-row'); if (!b) return;
+    if (jaVotou()) return toast('Você já votou. Volte no próximo jogo.', 'bad');
+    if (postState() === 'post' && preState() !== 'aberta' && !fanAssistiu) return toast('Responda se você assistiu o jogo.', 'bad');
+    if (!votacaoAberta()) return toast('A votação não está aberta agora.', 'bad');
     voteSel = b.dataset.pid;
-    if (preState() === 'aberta' && (preVotes().picks || {})[voteSel] != null) {
-      toast('Você já votou neste jogador.', 'bad');
-    }
     $('fVote').classList.remove('hidden');
-    $('fEscolhido').textContent = 'Escolhido: ' + nameOf(voteSel);
+    $('fEscolhido').innerHTML = selCard(voteSel);
     drawFanColumns();
+    $('fVote').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
   $('fRange').oninput = () => { $('fNota').textContent = $('fRange').value; };
   $('btnVotar').onclick = () => {
     if (!voteSel) return toast('Toque num jogador acima para escolhê-lo.', 'bad');
+    if (jaVotou()) return toast('Você já votou.', 'bad');
     const nota = +$('fRange').value;
     if (preState() === 'aberta') votePre(voteSel, nota);
     else if (postState() === 'post') votePost(voteSel, nota);
     else return toast('A votação não está aberta agora.', 'bad');
     voteSel = null;
     $('fVote').classList.add('hidden');
-    drawFanColumns();
   };
   $('btnComentar').onclick = () => {
     const t = $('comment').value.trim().slice(0, 200);
@@ -1543,20 +1736,7 @@ function renderMural() {
     : '<p class="muted">Seja o primeiro a comentar.</p>';
 }
 
-/* ===================== ENTRAR COMO (TESTE) ===================== */
-function refreshWho() {
-  const opts = [
-    ...db.players.map(p => ({ d: p.device, l: 'Jogador: ' + dname(p) })),
-    ...db.techs.map(t => ({ d: t.device, l: 'Técnico: ' + t.name + ' (' + teamOf(t.team) + ')' })),
-    ...(db.ref ? [{ d: db.ref.device, l: 'Árbitro: ' + db.ref.name }] : []),
-    ...db.fans.map(f => ({ d: f.device, l: 'Torcedor: ' + f.name }))
-  ].filter(o => o.d);
-  const atual = device();
-  $('whoSel').innerHTML = '<option value="">Entrar como…</option>' +
-    opts.map(o => `<option value="${esc(o.d)}" ${o.d === atual ? 'selected' : ''}>${esc(o.l)}</option>`).join('');
-}
-
-/* ===================== NOTIFICAÇÕES E BOTÕES GERAIS ===================== */
+/* ===================== BOTÕES GERAIS ===================== */
 function setupGerais() {
   $('btnTheme').onclick = () => {
     localStorage.setItem(THEMEK, document.body.classList.contains('light') ? 'dark' : 'light');
@@ -1582,94 +1762,111 @@ function setupGerais() {
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { homeTab = b.dataset.tab; renderInicio(); });
   document.querySelectorAll('input[name=apelidoSN]').forEach(r => r.onchange = () =>
     $('boxApelido').classList.toggle('hidden', document.querySelector('input[name=apelidoSN]:checked').value !== 'sim'));
-  $('whoSel').onchange = () => {
-    const v = $('whoSel').value; if (!v) return;
-    localStorage.setItem(DEVK, v);
-    location.hash = '#/inicio';
-    location.reload();
+  $('jogPerfil').onclick = e => {
+    if (e.target.closest('[data-act=foto]')) return $('fotoEdit').click();
+    const b = e.target.closest('[data-ptab]'); if (!b) return;
+    perfilTab = b.dataset.ptab;
+    renderJogador();
   };
-  $('btnTeste').onclick = () => { localStorage.removeItem(DEVK); location.hash = '#/inicio'; location.reload(); };
-  $('btnZerarTudo').onclick = () => {
-    if (!confirm('Apagar TODOS os dados de teste, no banco?')) return;
-    localStorage.removeItem(DEVK); localStorage.removeItem(SEENK); localStorage.removeItem(ATTK);
-    setDoc(STATE_REF, defaultDb()).then(() => { location.hash = '#/inicio'; location.reload(); });
-  };
-  $('btnSeed').onclick = seedElenco;
-  $('btnSimular').onclick = () => {
-    if (simTimer) return stopSim();
-    const m = cur();
-    if (!m || m.status !== 'live') return toast('Inicie o jogo antes de simular.', 'bad');
-    simTimer = setInterval(simStep, 3000);
-    $('btnSimular').textContent = 'Parar simulação';
-  };
-  $('btnGolTeste').onclick = () => {
-    const m = cur();
-    if (!m || !['live', 'paused', 'break'].includes(m.status)) return toast('Inicie o jogo antes.', 'bad');
-    const team = pick(['A', 'B']);
-    const ids = rosterOf(m, team);
-    if (!ids || !ids.length) return toast('Sem jogadores neste time.', 'bad');
-    const jog = pick(ids);
-    const outros = ids.filter(x => x !== jog);
-    const ass = outros.length && Math.random() < 0.6 ? pick(outros) : null;
-    addEvent({ tipo: 'goal', team, jog, ass, min: '' });
-  };
-  $('btnMaisA');
 }
-let simTimer = null;
-function simStep() {
-  const m = cur();
-  if (!m || m.status !== 'live') return stopSim();
-  const team = Math.random() < 0.5 ? 'A' : 'B';
-  const ids = rosterOf(m, team);
-  if (!ids || !ids.length) return;
-  const jog = pick(ids);
-  const s = Math.random();
-  if (s < 0.55) {
-    const outros = ids.filter(x => x !== jog);
-    const ass = Math.random() < 0.6 && outros.length ? pick(outros) : null;
-    addEvent({ tipo: 'goal', team, jog, ass, min: '' });
-  } else if (s < 0.85) {
-    addEvent({ tipo: 'yellow', team, jog, ass: null, min: '' });
-  } else if (s < 0.9) {
-    addEvent({ tipo: 'red', team, jog, ass: null, min: '' });
+
+function setupFotos() {
+  $('cFoto').onchange = async () => {
+    const f = $('cFoto').files[0]; if (!f) return;
+    const r = await photoEditor(f); $('cFoto').value = '';
+    if (r) { pendFoto = r; $('cFotoPrev').innerHTML = `<img class="av xl" src="${r}" alt="">`; }
+  };
+  $('tFoto').onchange = async () => {
+    const f = $('tFoto').files[0]; if (!f) return;
+    const r = await photoEditor(f); $('tFoto').value = '';
+    if (r) { pendTec = r; $('tFotoPrev').innerHTML = `<img class="av xl" src="${r}" alt="">`; }
+  };
+  $('fotoEdit').onchange = async () => {
+    const f = $('fotoEdit').files[0]; if (!f) return;
+    const r = await photoEditor(f); $('fotoEdit').value = '';
+    const x = me();
+    if (r && x && x.role === 'jogador') {
+      const p = findP(x.rec.id); if (!p) return;
+      p.photo = r; save(); toast('Foto atualizada!', 'ok');
+    }
+  };
+}
+
+
+/* ===================== MÚSICA DE FUNDO ===================== */
+/* A lista das músicas fica no arquivo musicas.js. Só o árbitro pausa ou deixa mudo (vale para todos). */
+const LASTK = 'jr_last_song_t1';
+let musicaCtl = null;
+const musicaEstado = () => db.musica || { pausada: false, mudo: false };
+function setupMusica() {
+  if (!MUSICAS.length) return;
+  const pill = document.createElement('div');
+  pill.className = 'music-pill hidden';
+  pill.innerHTML = '<span class="eq"><i></i><i></i><i></i></span><span class="mn"></span>';
+  document.body.appendChild(pill);
+  const audio = new Audio();
+  audio.preload = 'auto';
+  audio.volume = 0.6;
+  let fila = [], pos = 0, erros = 0, iniciou = false;
+  const embaralha = () => {
+    const a = MUSICAS.map((_, i) => i);
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const tentaTocar = () => {
+    const p = audio.play();
+    if (p && p.catch) p.catch(() => { if (!audio.error) iniciou = false; });
+  };
+  /* Toca em ordem aleatória, sem repetir até acabarem todas */
+  function tocar() {
+    if (pos >= fila.length) {
+      const ultima = fila[fila.length - 1];
+      fila = embaralha();
+      if (fila.length > 1 && fila[0] === ultima) fila.push(fila.shift());
+      pos = 0;
+    }
+    const m = MUSICAS[fila[pos]];
+    try { localStorage.setItem(LASTK, m.arq); } catch (e) {}
+    audio.src = m.arq;
+    pill.querySelector('.mn').textContent = m.nome;
+    pill.classList.remove('hidden');
+    if (!musicaEstado().pausada) tentaTocar();
   }
+  audio.onended = () => { pos++; tocar(); };
+  audio.onerror = () => {
+    if (++erros >= MUSICAS.length) { pill.classList.add('hidden'); return; }
+    pos++; tocar();
+  };
+  audio.onplaying = () => { erros = 0; pill.classList.add('on'); };
+  audio.onpause = () => pill.classList.remove('on');
+  /* O navegador só libera o som depois do primeiro toque na tela */
+  const iniciar = () => {
+    if (iniciou) return;
+    iniciou = true;
+    fila = embaralha(); pos = 0;
+    let ultima = null; try { ultima = localStorage.getItem(LASTK); } catch (e) {}
+    if (fila.length > 1 && MUSICAS[fila[0]].arq === ultima) fila.push(fila.shift());
+    tocar();
+  };
+  ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, iniciar));
+  /* Segue o que o árbitro decidiu */
+  musicaCtl = {
+    aplica() {
+      const st = musicaEstado();
+      audio.muted = !!st.mudo;
+      if (st.pausada) { if (!audio.paused) audio.pause(); }
+      else if (iniciou && audio.paused && audio.src) tentaTocar();
+    }
+  };
+  musicaCtl.aplica();
 }
-function stopSim() {
-  clearInterval(simTimer); simTimer = null;
-  $('btnSimular').textContent = 'Simular lances (teste)';
-}
-const NOMES = ['Lucas','Rafael','Bruno','Gustavo','Felipe','Diego','Thiago','Matheus','Caio','Vinicius','João','Pedro','Gabriel','Leandro','Renan','Igor','Eduardo','Murilo','Douglas','Wesley','Rodrigo','Kauã'];
-const SOBRENOMES = ['Silva','Souza','Oliveira','Costa','Pereira','Lima','Gomes','Ribeiro','Almeida','Nascimento','Carvalho','Rocha','Dias','Barbosa','Moreira','Teixeira','Mendes','Araújo','Cardoso','Correia','Melo','Freitas'];
-const POS_TIME = ['Goleiro','Zagueiro','Zagueiro','Lateral direito','Lateral esquerdo','Volante','Volante','Meia','Meia-atacante','Ponta esquerda','Centroavante'];
-const COR_TIME = { A: '#2563eb', B: '#16a34a' };
-function seedElenco() {
-  if (!confirm('Criar elenco de teste?')) return;
-  const stamp = Date.now().toString(36);
-  ['A','B'].forEach(team => {
-    POS_TIME.forEach((pos, k) => {
-      const id = 'tp' + team + k + stamp;
-      const nome = pick(NOMES) + ' ' + pick(SOBRENOMES);
-      const shirt = k * 2 + (team === 'B' ? 2 : 1);
-      db.players.push({
-        id, pin: '', name: nome, nick: k % 3 === 0 ? nome.split(' ')[0] : '',
-        pos, mod: pick(['Campo','Quadra','Os dois','Os dois']), shirt, team,
-        photo: fakeFoto(shirt, COR_TIME[team]), device: 'seed_' + id, conq: ['Estreante']
-      });
-    });
-    if (!db.teams[team].nome) db.teams[team].nome = team === 'A' ? 'Time Azul' : 'Time Verde';
-    ['Campo','Quadra'].forEach(mod => reflow(team, mod));
-  });
-  ['A','B'].forEach(team => {
-    if (db.techs.some(x => x.team === team)) return;
-    db.techs.push({ id: 'st' + team + stamp, pin: '', name: 'Técnico ' + team + ' ' + pick(SOBRENOMES),
-                    team, photo: fakeFoto(null, '#0f172a'), device: 'seed_tec_' + team + stamp });
-  });
-  if (!db.ref) db.ref = { pin: '', name: 'Árbitro Teste', device: 'seed_ref_' + stamp };
-  for (let i = 1; i <= 5; i++) {
-    db.fans.push({ id: 'sf' + i + stamp, name: 'Torcedor ' + i + ' ' + pick(NOMES), device: 'seed_fan_' + i + stamp });
-  }
-  save();
-  toast('Elenco de teste criado!', 'ok');
+function drawMusica() {
+  const card = $('musicCard');
+  if (!card) return;
+  card.classList.toggle('hidden', !MUSICAS.length);
+  const st = musicaEstado();
+  $('btnMusPausa').textContent = st.pausada ? 'Retomar música' : 'Pausar música';
+  $('btnMusMudo').textContent = st.mudo ? 'Ligar som' : 'Deixar mudo';
 }
 
 /* ===================== INICIALIZAÇÃO ===================== */
@@ -1678,20 +1875,18 @@ setupTecnicoEvents();
 setupArbitroEvents();
 setupTorcidaEvents();
 setupGerais();
+setupFotos();
+setupMusica();
 document.querySelectorAll('[data-ic]').forEach(el => { el.innerHTML = icon(el.dataset.ic); });
-if (TESTE) {
-  ['btnTeste','btnZerarTudo','btnSeed','whoSel','btnSimular','btnGolTeste'].forEach(id => $(id).classList.remove('hidden'));
-}
 applyTheme();
 window.addEventListener('hashchange', route);
 
 onSnapshot(STATE_REF, snap => {
   db = snap.exists() ? normalize(snap.data()) : defaultDb();
-  synced = true;
-  refreshWho();
   const digitando = document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
   if (!digitando) route();
   notifyCheck();
+  if (musicaCtl) musicaCtl.aplica();
   if (cur() && cur().status === 'live') startTicker(); else stopTicker();
 }, () => toast('Não foi possível conectar ao banco.', 'bad'));
 
