@@ -1,6 +1,6 @@
 import { MUSICAS } from './musicas.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getFirestore, doc, setDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getFirestore, doc, setDoc, updateDoc, deleteField, FieldPath, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 /* ===================== FIREBASE ===================== */
 const firebaseConfig = {
@@ -22,7 +22,22 @@ const PINS = {
   arbitro: ['JUIZ-Q7M4']
 };
 const DEVK = 'jr_device_t1', SEENK = 'jr_seen_t1', ATTK = 'jr_att_t1', THEMEK = 'jr_theme_t1';
-const BANNED = ['idiota','burro','imbecil','otario','lixo','merda','porra','caralho','fdp'];
+const BANNED = ['idiota','burro','imbecil','otario','lixo','merda','bosta','porra','caralho','fdp','puta','viado','arrombado','babaca','cuzao','desgraca','vagabundo','retardado'];
+const LEET = { '0':'o', '1':'i', '3':'e', '4':'a', '5':'s', '7':'t', '@':'a', '$':'s' };
+/* Limpa o texto para comparar: sem acento, sem troca por número, sem letra repetida */
+function limpaTexto(t) {
+  return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[013457@$]/g, c => LEET[c]).replace(/(.)\1+/g, '$1');
+}
+function temOfensa(texto) {
+  const normal = limpaTexto(texto);
+  /* letras separadas de propósito: "m e r d a" ou "m.e.r.d.a" viram "merda" (só nesses trechos, para não barrar "enviado") */
+  const soltas = (normal.match(/(?:[a-z][\s.\-_*,]+){3,}[a-z]/g) || []).map(s => s.replace(/[^a-z]/g, ''));
+  return BANNED.some(w => {
+    const k = limpaTexto(w);
+    return new RegExp('(^|[^a-z])' + k + '([^a-z]|$)').test(normal) || soltas.some(s => s.includes(k));
+  });
+}
 const POS = ['Goleiro','Zagueiro','Lateral direito','Lateral esquerdo','Volante','Meia',
              'Meia-atacante','Ponta esquerda','Ponta direita','Centroavante'];
 const COMPAT = {
@@ -45,7 +60,7 @@ const FORM = {
   }
 };
 const DEF_FORM = { Campo: '4-3-3', Quadra: '2-2' };
-const PAGE_TITLES = { inicio:'Tela Inicial', jogador:'Jogador', tecnico:'Técnico', arbitro:'Árbitro', torcida:'Torcida & Votação' };
+const PAGE_TITLES = { inicio:'Tela Inicial', jogador:'Jogador', tecnico:'Técnico', arbitro:'Árbitro', torcida:'Torcida & Votação', interclasse:'Interclasse' };
 const JANELA_PRE_MIN = 30;
 
 /* ===================== ÍCONES ===================== */
@@ -81,6 +96,12 @@ const IC = {
   lock: SVG('<rect x="5" y="10.5" width="14" height="10" rx="2" fill="#64748b"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="#64748b" stroke-width="2"/>')
 };
 const icon = k => IC[k] || '';
+const CAM = SVG('<path d="M4 8h3l1.5-2h7L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/>');
+/* Foto que também é botão: toque para trocar (aparece uma câmera no canto) */
+function fotoBtn(p, cls = 'xl') {
+  const txt = p.photo ? 'Trocar foto' : 'Adicionar foto';
+  return `<button type="button" class="photo-btn" data-act="foto" aria-label="${txt}">${avatar(p, cls)}<span class="cam">${CAM}</span></button>`;
+}
 function badges(s) {
   const out = [];
   if (s.gols) out.push(`<span class="bd">${IC.gol}${s.gols}</span>`);
@@ -99,7 +120,7 @@ const initial = p => (dname(p) || '?').trim().charAt(0).toUpperCase();
 const pad = n => String(n).padStart(2, '0');
 const fmt = s => { s = Math.floor(s); return pad(Math.floor(s / 60)) + ':' + pad(s % 60); };
 const avatar = (p, cls = '') => p.photo
-  ? `<img class="av ${cls}" src="${p.photo}" alt="${esc(p.name || '')}">`
+  ? `<img class="av ${cls}" src="${esc(p.photo)}" alt="${esc(p.name || '')}">`
   : `<span class="av ${cls}">${esc(initial(p))}</span>`;
 const otherTeam = t => t === 'A' ? 'B' : 'A';
 const teamOf = t => (db.teams[t] && db.teams[t].nome) || 'Time ' + t;
@@ -147,19 +168,69 @@ function compress(file) {
 
 /* ===================== EDITOR DE FOTO (enquadrar em círculo) ===================== */
 let pendFoto = null, pendTec = null;
+/* O banco guarda tudo em UM documento (limite de 1 MB). Cada foto pode ter ~28 mil caracteres:
+   24 fotos ocupam ~670 KB e ainda sobra espaço para jogos, votos e comentários. */
+const FOTO_MAX_CHARS = 28000;
+
+/* Encolhe de metade em metade: sai bem mais nítido do que reduzir tudo de uma vez */
+function reduzirPara(src, maxLado) {
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  const k = Math.min(1, maxLado / Math.max(w, h));
+  const tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
+  let cur = src, cw = w, ch = h;
+  while (cw / 2 >= tw && ch / 2 >= th) {
+    cw = Math.round(cw / 2); ch = Math.round(ch / 2);
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(cur, 0, 0, cw, ch);
+    cur = c;
+  }
+  const out = document.createElement('canvas'); out.width = tw; out.height = th;
+  const x = out.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(cur, 0, 0, tw, th);
+  return out;
+}
+/* Gera o JPEG mais nítido que cabe no limite: tenta o maior tamanho com qualidade alta e só depois vai baixando */
+/* máscara de nitidez leve: devolve o detalhe que a redução da foto tira (fica nítida no celular) */
+function afiar(ctx, lado, k) {
+  try {
+    const im = ctx.getImageData(0, 0, lado, lado), src = im.data, out = new Uint8ClampedArray(src);
+    for (let y = 1; y < lado - 1; y++) for (let x = 1; x < lado - 1; x++) {
+      const i = (y * lado + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const v = src[i + c] * (1 + 4 * k) - k * (src[i + c - 4] + src[i + c + 4] + src[i + c - lado * 4] + src[i + c + lado * 4]);
+        out[i + c] = v;
+      }
+    }
+    im.data.set(out); ctx.putImageData(im, 0, 0);
+  } catch (e) { /* sem nitidez extra neste aparelho */ }
+}
+function jpegNitido(cv) {
+  let url = '';
+  for (const lado of [320, 288, 256, 224]) {
+    const c = document.createElement('canvas'); c.width = lado; c.height = lado;
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(cv, 0, 0, lado, lado);
+    afiar(x, lado, 0.3);
+    for (let q = 0.92; q >= 0.5; q -= 0.03) {
+      url = c.toDataURL('image/jpeg', q);
+      if (url.length <= FOTO_MAX_CHARS) return url;
+    }
+  }
+  return url;
+}
 function photoEditor(file) {
   return new Promise(res => {
     const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onerror = () => { URL.revokeObjectURL(url); res(null); };
-    img.onload = () => {
-      const S = 280;
+    const raw = new Image();
+    raw.onerror = () => { URL.revokeObjectURL(url); res(null); };
+    raw.onload = () => {
+      const img = reduzirPara(raw, 1600);          /* foto do celular é enorme: trabalha numa versão menor e nítida */
+      URL.revokeObjectURL(url);
+      const S = 480;                               /* o quadro de edição tem resolução alta (fica nítido no celular) */
       const base = Math.max(S / img.width, S / img.height);
       let zoom = 1, ox = (S - img.width * base) / 2, oy = (S - img.height * base) / 2;
       openModal(`<h3>Ajuste sua foto</h3>
         <p class="muted">Arraste para enquadrar e use o zoom. O círculo é o que vai aparecer.</p>
         <div class="crop-wrap"><canvas id="crCv" width="${S}" height="${S}"></canvas><div class="crop-mask"></div></div>
-        <label>Zoom<input type="range" id="crZ" min="1" max="3" step="0.01" value="1"></label>
+        <label>Zoom<input type="range" id="crZ" min="1" max="4" step="0.01" value="1"></label>
         <div class="row wrap"><button class="btn-small" id="crOk">Usar foto</button><button class="btn-ghost" id="crNo">Cancelar</button></div>`);
       const cv = $('crCv'), ctx = cv.getContext('2d');
       ctx.imageSmoothingQuality = 'high';
@@ -194,16 +265,15 @@ function photoEditor(file) {
       const onClose = () => finish(null);
       const finish = v => {
         if (done) return; done = true;
-        URL.revokeObjectURL(url);
         $('modal').removeEventListener('close', onClose);
         if ($('modal').open) closeModal();
         res(v);
       };
       $('modal').addEventListener('close', onClose);
-      $('crOk').onclick = () => finish(cv.toDataURL('image/jpeg', 0.85));
+      $('crOk').onclick = () => finish(jpegNitido(cv));
       $('crNo').onclick = () => finish(null);
     };
-    img.src = url;
+    raw.src = url;
   });
 }
 
@@ -220,6 +290,7 @@ function defaultDb() {
     comments: [],
     escMod: 'Campo',
     musica: { pausada: false, mudo: false },
+    ic: { teams: [], matches: [], votes: {}, chave: null },
     tutorialDone: false
   };
 }
@@ -236,13 +307,117 @@ function normalize(d) {
       }
     };
   });
+  const ic = d.ic || {};
+  out.ic = { teams: (ic.teams || []).map(t => ({ ...t, players: t.players || [] })), matches: (ic.matches || []).map(m => ({ ...m, events: m.events || [] })), votes: ic.votes || {}, chave: ic.chave || null };
   return out;
 }
 let db = defaultDb();
-function save() {
-  const clean = JSON.parse(JSON.stringify(db));
-  setDoc(STATE_REF, clean).catch(() => toast('Sem conexão com o banco. Tente de novo.', 'bad'));
+let estadoBanco = 'carregando';          /* carregando | ok | erro */
+function mostraErroVeil(msg) {
+  $('loadingVeil').classList.remove('hidden');
+  $('veilMsg').textContent = msg;
+  $('veilRetry').classList.remove('hidden');
+  $('veilRetry').onclick = () => location.reload();
 }
+const veilTimer = setTimeout(() => { if (estadoBanco === 'carregando') mostraErroVeil('Está demorando mais que o normal. Confira a internet.'); }, 15000);
+
+/* ---------- Gravação segura: cada aparelho grava só o que mudou ----------
+   Antes, cada aparelho regravava o documento INTEIRO: dois votos (ou dois cadastros) no mesmo instante
+   e um apagava o outro. Agora as listas viram "mapas por id" no banco e a gravação envia só os campos
+   que mudaram, então gravações de aparelhos diferentes se somam. Por dentro do app nada muda: continuam
+   sendo listas comuns (players, matches, events...). A conversão acontece só aqui. */
+const SCHEMA = 2;
+const LIMITE_DOC = 1000000;               /* o Firestore aceita ~1 MB por documento */
+let avisouTamanho = false;
+let remoto = null;                         /* último estado que chegou do banco (formato do banco) */
+let ordSeq = 0;
+const novaOrd = () => Date.now() * 1000 + (ordSeq++ % 1000);     /* mantém a ordem de chegada dos registros */
+const garanteOrd = arr => (arr || []).forEach(r => { if (r && r._o == null) r._o = novaOrd(); });
+const mapaPorId = arr => Object.fromEntries((arr || []).filter(Boolean).map(r => [r.id, r]));
+const listaOrdenada = v => Array.isArray(v) ? v.slice() : Object.values(v || {}).sort((a, b) => (a._o || 0) - (b._o || 0));
+const chavesDe = v => Array.isArray(v) ? v.slice() : Object.keys(v || {});
+const mapaTrue = arr => Object.fromEntries((arr || []).map(k => [k, true]));
+const ehObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/* app (listas) -> banco (mapas) */
+function paraBanco(d) {
+  garanteOrd(d.players); garanteOrd(d.techs); garanteOrd(d.fans); garanteOrd(d.comments); garanteOrd(d.matches);
+  (d.matches || []).forEach(m => garanteOrd(m.events));
+  if (d.ic) { garanteOrd(d.ic.teams); garanteOrd(d.ic.matches); (d.ic.teams || []).forEach(t => garanteOrd(t.players)); (d.ic.matches || []).forEach(m => garanteOrd(m.events)); }
+  const c = JSON.parse(JSON.stringify(d));
+  c.players = mapaPorId(c.players);
+  c.techs = mapaPorId(c.techs);
+  c.fans = mapaPorId(c.fans);
+  c.comments = mapaPorId((c.comments || []).map(x => {
+    const L = x.likes || {};
+    return { ...x, likes: { h: mapaTrue(L.h), g: mapaTrue(L.g) } };
+  }));
+  c.matches = mapaPorId((c.matches || []).map(m => ({ ...m, events: mapaPorId(m.events) })));
+  const ic = c.ic || { teams: [], matches: [], votes: {}, chave: null };
+  c.ic = {
+    teams: mapaPorId((ic.teams || []).map(t => ({ ...t, players: mapaPorId(t.players) }))),
+    matches: mapaPorId((ic.matches || []).map(m => ({ ...m, events: mapaPorId(m.events) }))),
+    votes: ic.votes || {}, chave: ic.chave || null
+  };
+  c.v = SCHEMA;
+  return c;
+}
+/* banco (mapas, ou listas do formato antigo) -> app (listas) */
+function deBanco(data) {
+  if (!data) return null;
+  const d = JSON.parse(JSON.stringify(data));         /* cópia: o app altera estes objetos, o "remoto" fica intacto */
+  d.players = listaOrdenada(d.players);
+  d.techs = listaOrdenada(d.techs);
+  d.fans = listaOrdenada(d.fans);
+  d.comments = listaOrdenada(d.comments).map(c => ({ ...c, likes: { h: chavesDe(c.likes && c.likes.h), g: chavesDe(c.likes && c.likes.g) } }));
+  d.matches = listaOrdenada(d.matches).map(m => ({ ...m, events: listaOrdenada(m.events) }));
+  if (d.ic) {
+    d.ic.teams = listaOrdenada(d.ic.teams).map(t => ({ ...t, players: listaOrdenada(t.players) }));
+    d.ic.matches = listaOrdenada(d.ic.matches).map(m => ({ ...m, events: listaOrdenada(m.events) }));
+  }
+  return d;
+}
+/* lista de campos que mudaram entre o banco (a) e o app (b): [caminho, valor, caminho, valor...] */
+function difere(a, b, caminho, out) {
+  for (const k of Object.keys(b)) {
+    const bv = b[k], av = a ? a[k] : undefined;
+    if (ehObj(bv) && Object.keys(bv).length) {
+      /* Mapa com conteúdo: desce até as folhas, mesmo que ele ainda não exista no banco. Assim dois aparelhos
+         que criam o mesmo mapa ao mesmo tempo (ex.: o 1º voto da partida) não apagam um ao outro. */
+      difere(ehObj(av) ? av : null, bv, [...caminho, k], out);
+    } else if (JSON.stringify(av) !== JSON.stringify(bv)) out.push(new FieldPath(...caminho, k), bv);
+  }
+  for (const k of Object.keys(a || {})) if (!(k in b)) out.push(new FieldPath(...caminho, k), deleteField());
+}
+function falhaAoSalvar(err, bytes) {
+  const code = err && err.code;
+  if (bytes > LIMITE_DOC || code === 'invalid-argument') toast('Não salvou: o banco passou do limite de tamanho.', 'bad');
+  else if (code === 'permission-denied') toast('Não salvou: o banco recusou a gravação (regras do Firebase).', 'bad');
+  else toast('Sem conexão com o banco. Tente de novo.', 'bad');
+}
+function save() {
+  /* Nunca grava antes do banco chegar: um aparelho que ainda não recebeu os dados tem só o estado vazio
+     e, se gravasse, apagaria o jogo de todo mundo. */
+  if (estadoBanco !== 'ok') { toast('Aguarde: ainda carregando o banco.', 'bad'); return; }
+  const novo = paraBanco(db);
+  const bytes = new Blob([JSON.stringify(novo)]).size;
+  if (bytes > LIMITE_DOC * 0.9 && !avisouTamanho) {
+    avisouTamanho = true;
+    toast('Atenção: o banco está quase cheio. Evite novas fotos grandes.', 'bad');
+  }
+  /* banco vazio ou ainda no formato antigo: grava tudo uma vez (migração automática) */
+  /* merge: se vários aparelhos criam o documento juntos, os campos de todos se somam em vez de um apagar o outro */
+  if (!remoto || remoto.v !== SCHEMA) return setDoc(STATE_REF, novo, { merge: true }).catch(e => falhaAoSalvar(e, bytes));
+  const campos = [];
+  difere(remoto, novo, [], campos);
+  if (!campos.length) return;
+  updateDoc(STATE_REF, ...campos).catch(err => {
+    if (err && err.code === 'not-found') return setDoc(STATE_REF, novo, { merge: true }).catch(e => falhaAoSalvar(e, bytes));
+    falhaAoSalvar(err, bytes);
+  });
+}
+/* Id único: data + sorteio. Só a data repetiria quando dois aparelhos gravam no mesmo milissegundo. */
+const novoId = prefixo => prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function device() {
   let d = localStorage.getItem(DEVK);
   if (!d) {
@@ -388,9 +563,10 @@ function jaVotou() {
   if (preState() === 'aberta') return Object.keys(preVotes().picks || {}).length > 0;
   return postState() === 'votou';
 }
-let fanAssistiu = false;
+let fanAssistiuId = null;
+const fanAssistiu = () => { const lf = lastFinished(); return !!lf && fanAssistiuId === lf.id; };
 function votacaoAberta() {
-  return preState() === 'aberta' || (postState() === 'post' && fanAssistiu);
+  return preState() === 'aberta' || (postState() === 'post' && fanAssistiu());
 }
 function votePre(pid, nota) {
   const m = cur(); if (!m) return;
@@ -570,16 +746,16 @@ let voteSel = null;
 let cdTimer = null;
 let perfilTab = 'perfil';
 
-function route() {
+function route(irAoTopo = true) {
   const h = location.hash.replace('#/', '') || 'inicio';
   const page = PAGE_TITLES[h] ? h : 'inicio';
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('hidden', s.dataset.page !== page));
   $('btnBack').classList.toggle('hidden', page === 'inicio');
   document.title = 'JR — ' + PAGE_TITLES[page];
-  window.scrollTo(0, 0);
+  if (irAoTopo) window.scrollTo(0, 0);
   clearInterval(cdTimer); cdTimer = null;
   const R = { inicio: renderInicio, jogador: renderJogador, tecnico: renderTecnico,
-              arbitro: renderArbitro, torcida: renderTorcida };
+              arbitro: renderArbitro, torcida: renderTorcida, interclasse: renderInterclasse };
   R[page]();
   if (page === 'torcida') cdTimer = setInterval(renderCountdown, 1000);
   syncLive();
@@ -606,13 +782,28 @@ function renderInicio() {
   if (homeTab === 'escalacao') renderEscalacao();
 }
 function renderStatusCard() {
+  const box = $('matchStatus');
+  if (estadoBanco === 'carregando') {
+    box.innerHTML = '<h3>Jogo atual</h3><div class="skel" style="width:60%"></div><div class="skel" style="width:90%;height:54px;margin-top:12px"></div><div class="skel" style="width:45%;margin-top:12px"></div>';
+    return;
+  }
+  if (estadoBanco === 'erro') {
+    box.innerHTML = '<h3>Jogo atual</h3><p class="muted">Sem conexão com o banco. Confira a internet e abra de novo.</p>';
+    return;
+  }
   const m = cur() || lastMatch();
-  const sc = m ? scoreOf(m) : null;
-  $('matchStatus').innerHTML = `<h3>Jogo atual</h3>` + (m
-    ? `<p><b>${m.status === 'live' ? '<span class="dot-live"></span>AO VIVO · ' : ''}${esc(statusTxt(m))}</b></p>
-       <p class="muted">${esc(m.info.local)} · ${esc(m.info.tipo)} · ${esc(m.info.mod)}</p>
-       <p><b>${esc(teamOf('A'))} ${sc.A} × ${sc.B} ${esc(teamOf('B'))}</b></p>`
-    : '<p class="muted">Nenhum jogo cadastrado ainda.</p>');
+  if (!m) { box.innerHTML = '<h3>Jogo atual</h3><p class="muted">Nenhum jogo cadastrado ainda.</p>'; return; }
+  const sc = scoreOf(m);
+  const cls = m.status === 'live' ? 'live' : m.status === 'finished' ? 'end' : '';
+  box.innerHTML = `
+    <div class="mc-head"><h3>Jogo atual</h3>
+      <span class="st ${cls}">${m.status === 'live' ? '<span class="dot-live"></span>AO VIVO · ' : ''}${esc(statusTxt(m))}</span></div>
+    <div class="mc-score">
+      <div class="mc-team">${esc(teamOf('A'))}</div>
+      <div class="mc-num">${sc.A}<i>×</i>${sc.B}</div>
+      <div class="mc-team">${esc(teamOf('B'))}</div>
+    </div>
+    <p class="muted mc-info">${esc(m.info.local)} · ${esc(m.info.tipo)} · ${esc(m.info.mod)}</p>`;
 }
 function renderQuem() {
   const votaram = new Set();
@@ -838,7 +1029,8 @@ function renderPerfil(rec) {
   const header = `
     <div class="card">
       <div class="prof-head">
-        <div class="prof-photo">${avatar(p, 'xl')}<span class="shirt-tag">#${p.shirt}</span><button class="btn-ghost" data-act="foto">${p.photo ? 'Editar foto' : 'Adicionar foto'}</button></div>
+        <div class="prof-photo">${fotoBtn(p)}<span class="shirt-tag">#${p.shirt}</span>
+          <div class="photo-links"><button type="button" class="link-btn" data-act="foto">${p.photo ? 'Trocar foto' : 'Adicionar foto'}</button>${p.photo ? '<span aria-hidden="true">·</span><button type="button" class="link-btn" data-act="foto-remove">Remover</button>' : ''}</div></div>
         <div class="prof-info">
           <h2 style="margin:0">${esc(dname(p))}</h2>
           ${p.nick ? `<p class="muted" style="margin:2px 0">${esc(p.name)}</p>` : ''}
@@ -908,7 +1100,7 @@ $('formJog').onsubmit = async e => {
   if (pendFoto && !$('cAuth').checked) return toast('Marque a autorização para usar a foto.', 'bad');
   const photo = pendFoto || null;
   const novo = {
-    id: 'p' + Date.now().toString(36), pin, name: nome, nick: apelido,
+    id: novoId('p'), pin, name: nome, nick: apelido,
     pos: $('cPos').value, mod: $('cMod').value, shirt, team, photo,
     device: device(), conq: ['Estreante']
   };
@@ -951,7 +1143,7 @@ $('formTec').onsubmit = async e => {
   if (!nome) return toast('Informe seu nome.', 'bad');
   const photo = pendTec || null;
   const d = device();
-  db.techs.push({ id: 't' + Date.now().toString(36), pin, name: nome, team, photo, device: d });
+  db.techs.push({ id: novoId('t'), pin, name: nome, team, photo, device: d });
   if (pin) db.pinsUsed[pin] = d;
   save();
   pendTec = null;
@@ -963,6 +1155,7 @@ function drawTecBoard(team) {
   const L = tm(team, mod);
   const tec = db.techs.find(x => x.team === team);
   $('tTitulo').textContent = `${teamOf(team)} · Técnico: ${tec ? tec.name : ''}`;
+  $('tFotoBox').innerHTML = tec ? fotoBtn(tec, 'lg') + `<div class="photo-links"><button type="button" class="link-btn" data-act="foto">${tec.photo ? 'Trocar foto' : 'Adicionar foto'}</button>${tec.photo ? '<span aria-hidden="true">·</span><button type="button" class="link-btn" data-act="foto-remove">Remover</button>' : ''}</div>` : '';
   $('tNomeTime').value = db.teams[team].nome || '';
   $('tMod').value = mod;
   $('tFormation').innerHTML = Object.keys(FORM[mod]).map(f => `<option ${f === L.formation ? 'selected' : ''}>${f}</option>`).join('');
@@ -1037,12 +1230,14 @@ function slotModal(team, i, mod) {
       <button class="btn-ghost" id="mClose">Fechar</button>
     </div>`);
   bindPick('#modalBody', id => {
+    const LL = tm(team, mod);            /* sempre a versão mais nova do banco */
+    const antes = LL.slots[i];
     if (id) {
-      const j = L.slots.indexOf(id);
-      if (j >= 0) L.slots[j] = atual || null;
-      L.slots[i] = id;
+      const j = LL.slots.indexOf(id);
+      if (j >= 0) LL.slots[j] = antes || null;
+      LL.slots[i] = id;
     } else {
-      L.slots[i] = null;
+      LL.slots[i] = null;
     }
     save(); closeModal(); drawTecBoard(team);
   });
@@ -1171,7 +1366,7 @@ $('btnSalvarPre').onclick = () => {
   db.escMod = info.mod;
   let m = cur();
   if (!m) {
-    m = { id: 'm' + Date.now().toString(36), info, status: 'idle', current: 1, base: 0,
+    m = { id: novoId('m'), info, status: 'idle', current: 1, base: 0,
           startedAt: null, h1: 0, extra: 0, events: [], notes: '', link: '', techRatings: {}, createdAt: Date.now() };
     db.matches.push(m);
   }
@@ -1312,9 +1507,10 @@ function removeGoalModal(team) {
     <button class="btn-ghost" id="mClose" style="margin-top:10px">Cancelar</button>`);
   document.querySelectorAll('#modalBody [data-gid]').forEach(b => {
     b.onclick = () => {
-      const e = m.events.find(x => x.id === b.dataset.gid); if (!e) return;
+      const mm = cur(); if (!mm) return;
+      const e = mm.events.find(x => x.id === b.dataset.gid); if (!e) return;
       if (!confirm(`Remover o gol de ${nameOf(e.jog)} (${e.min}')?`)) return;
-      m.events = m.events.filter(x => x.id !== e.id);
+      mm.events = mm.events.filter(x => x.id !== e.id);
       save(); closeModal(); toast('Gol removido.', 'ok');
     };
   });
@@ -1427,7 +1623,9 @@ function editModal(id) {
     if (ass === jog) ass = null;
     const min = parseInt($('eMin').value, 10);
     if (isNaN(min) || min < 0) return toast('Minuto inválido.', 'bad');
-    Object.assign(e, { tipo, jog, ass, min });
+    const atual = findEvent(id).e;        /* versão mais nova do lance */
+    if (!atual) { closeModal(); return toast('Esse lance não existe mais.', 'bad'); }
+    Object.assign(atual, { tipo, jog, ass, min });
     save(); closeModal(); toast('Lance atualizado.', 'ok');
   };
   $('eDel').onclick = () => { closeModal(); removeEvent(id); };
@@ -1645,7 +1843,7 @@ function renderTorcida() {
     $('fVoteTitulo').textContent = 'Votação antes do jogo';
   } else if (post === 'post') {
     $('fVoteTitulo').textContent = 'Votação depois do jogo';
-    if (fanAssistiu) $('fStatus').textContent = 'Escolha um jogador e dê a nota. Você vota uma vez.';
+    if (fanAssistiu()) $('fStatus').textContent = 'Escolha um jogador e dê a nota. Você vota uma vez.';
     else { $('fStatus').textContent = 'Partida encerrada. Você assistiu o jogo?'; $('fQ').classList.remove('hidden'); }
   } else if (post === 'votou') {
     $('fStatus').textContent = 'Você já votou depois deste jogo. Obrigado!';
@@ -1672,18 +1870,18 @@ function setupTorcidaEvents() {
     if (me()) return;
     const nome = $('fNome').value.trim();
     if (!nome) return toast('Informe seu nome.', 'bad');
-    db.fans.push({ id: 'f' + Date.now().toString(36), name: nome.slice(0, 60), device: device() });
+    db.fans.push({ id: novoId('f'), name: nome.slice(0, 60), device: device() });
     save(); toast('Bem-vindo!', 'ok');
   };
   $('btnSim').onclick = () => {
-    fanAssistiu = true;
+    const lf = lastFinished(); fanAssistiuId = lf ? lf.id : null;
     renderTorcida();
   };
   $('btnNao').onclick = voteNaoViu;
   document.addEventListener('click', e => {
     const b = e.target.closest('.fan-row'); if (!b) return;
     if (jaVotou()) return toast('Você já votou. Volte no próximo jogo.', 'bad');
-    if (postState() === 'post' && preState() !== 'aberta' && !fanAssistiu) return toast('Responda se você assistiu o jogo.', 'bad');
+    if (postState() === 'post' && preState() !== 'aberta' && !fanAssistiu()) return toast('Responda se você assistiu o jogo.', 'bad');
     if (!votacaoAberta()) return toast('A votação não está aberta agora.', 'bad');
     voteSel = b.dataset.pid;
     $('fVote').classList.remove('hidden');
@@ -1705,10 +1903,8 @@ function setupTorcidaEvents() {
   $('btnComentar').onclick = () => {
     const t = $('comment').value.trim().slice(0, 200);
     if (!t) return;
-    const n = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    if (BANNED.some(w => new RegExp('(^|\\W)' + w + '(\\W|$)').test(n)))
-      return toast('Comentário bloqueado: linguagem inadequada.', 'bad');
-    db.comments.push({ id: Date.now().toString(36), text: t, at: Date.now(), device: device(), likes: { h: [], g: [] } });
+    if (temOfensa(t)) return toast('Comentário bloqueado: linguagem inadequada.', 'bad');
+    db.comments.push({ id: novoId('c'), text: t, at: Date.now(), device: device(), likes: { h: [], g: [] } });
     save(); $('comment').value = '';
   };
   $('mural').onclick = e => {
@@ -1757,12 +1953,14 @@ function setupGerais() {
   };
   $('btnSkip').onclick = () => { db.tutorialDone = true; save(); };
   $('brandHome').onclick = () => { location.hash = '#/inicio'; };
+  $('brandHome').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); location.hash = '#/inicio'; } };
   $('btnBack').onclick = () => { location.hash = '#/inicio'; };
   $('liveBadge').onclick = () => { homeTab = 'escalacao'; location.hash = '#/inicio'; route(); };
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { homeTab = b.dataset.tab; renderInicio(); });
   document.querySelectorAll('input[name=apelidoSN]').forEach(r => r.onchange = () =>
     $('boxApelido').classList.toggle('hidden', document.querySelector('input[name=apelidoSN]:checked').value !== 'sim'));
   $('jogPerfil').onclick = e => {
+    if (e.target.closest('[data-act=foto-remove]')) return removerFoto();
     if (e.target.closest('[data-act=foto]')) return $('fotoEdit').click();
     const b = e.target.closest('[data-ptab]'); if (!b) return;
     perfilTab = b.dataset.ptab;
@@ -1770,6 +1968,7 @@ function setupGerais() {
   };
 }
 
+let removerFoto = () => {};
 function setupFotos() {
   $('cFoto').onchange = async () => {
     const f = $('cFoto').files[0]; if (!f) return;
@@ -1781,14 +1980,29 @@ function setupFotos() {
     const r = await photoEditor(f); $('tFoto').value = '';
     if (r) { pendTec = r; $('tFotoPrev').innerHTML = `<img class="av xl" src="${r}" alt="">`; }
   };
+  /* registro de quem está usando este aparelho (jogador ou técnico), sempre da versão mais nova do banco */
+  const meuRegistro = () => {
+    const x = me(); if (!x) return null;
+    if (x.role === 'jogador') return findP(x.rec.id) || null;
+    if (x.role === 'tecnico') return db.techs.find(t => t.id === x.rec.id) || null;
+    return null;
+  };
   $('fotoEdit').onchange = async () => {
     const f = $('fotoEdit').files[0]; if (!f) return;
     const r = await photoEditor(f); $('fotoEdit').value = '';
-    const x = me();
-    if (r && x && x.role === 'jogador') {
-      const p = findP(x.rec.id); if (!p) return;
-      p.photo = r; save(); toast('Foto atualizada!', 'ok');
-    }
+    const rec = meuRegistro();
+    if (!r || !rec) return;
+    rec.photo = r; save(); toast('Foto atualizada!', 'ok');
+  };
+  removerFoto = () => {
+    const rec = meuRegistro();
+    if (!rec || !rec.photo) return;
+    if (!confirm('Remover a sua foto?')) return;
+    rec.photo = null; save(); toast('Foto removida.', 'ok');
+  };
+  $('tFotoBox').onclick = e => {
+    if (e.target.closest('[data-act=foto-remove]')) return removerFoto();
+    if (e.target.closest('[data-act=foto]')) $('fotoEdit').click();
   };
 }
 
@@ -1802,8 +2016,13 @@ function setupMusica() {
   if (!MUSICAS.length) return;
   const pill = document.createElement('div');
   pill.className = 'music-pill hidden';
-  pill.innerHTML = '<span class="eq"><i></i><i></i><i></i></span><span class="mn"></span>';
+  pill.innerHTML = '<span class="eq"><i></i><i></i><i></i></span><span class="mn"></span><button type="button" class="mute" aria-label="Som neste aparelho"></button>';
   document.body.appendChild(pill);
+  const SOM_ON = SVG('<path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>');
+  const SOM_OFF = SVG('<path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>');
+  const MUTEK = 'jr_mute_t1';
+  let mudoLocal = false; try { mudoLocal = localStorage.getItem(MUTEK) === '1'; } catch (e) {}
+  const btnMute = pill.querySelector('.mute');
   const audio = new Audio();
   audio.preload = 'auto';
   audio.volume = 0.6;
@@ -1832,6 +2051,14 @@ function setupMusica() {
     pill.classList.remove('hidden');
     if (!musicaEstado().pausada) tentaTocar();
   }
+  const pintaMute = () => { btnMute.innerHTML = mudoLocal ? SOM_OFF : SOM_ON; };
+  btnMute.onclick = e => {
+    e.stopPropagation();
+    mudoLocal = !mudoLocal;
+    try { localStorage.setItem(MUTEK, mudoLocal ? '1' : '0'); } catch (err) {}
+    musicaCtl.aplica(); pintaMute();
+  };
+  pintaMute();
   audio.onended = () => { pos++; tocar(); };
   audio.onerror = () => {
     if (++erros >= MUSICAS.length) { pill.classList.add('hidden'); return; }
@@ -1848,12 +2075,12 @@ function setupMusica() {
     if (fila.length > 1 && MUSICAS[fila[0]].arq === ultima) fila.push(fila.shift());
     tocar();
   };
-  ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, iniciar));
+  ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, iniciar));
   /* Segue o que o árbitro decidiu */
   musicaCtl = {
     aplica() {
       const st = musicaEstado();
-      audio.muted = !!st.mudo;
+      audio.muted = !!st.mudo || mudoLocal;
       if (st.pausada) { if (!audio.paused) audio.pause(); }
       else if (iniciou && audio.paused && audio.src) tentaTocar();
     }
@@ -1879,15 +2106,471 @@ setupFotos();
 setupMusica();
 document.querySelectorAll('[data-ic]').forEach(el => { el.innerHTML = icon(el.dataset.ic); });
 applyTheme();
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => route(true));
 
 onSnapshot(STATE_REF, snap => {
-  db = snap.exists() ? normalize(snap.data()) : defaultDb();
+  estadoBanco = 'ok';
+  clearTimeout(veilTimer); $('loadingVeil').classList.add('hidden');
+  remoto = snap.exists() ? snap.data() : null;
+  db = normalize(deBanco(remoto));
   const digitando = document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
-  if (!digitando) route();
+  if (!digitando) route(false);
   notifyCheck();
   if (musicaCtl) musicaCtl.aplica();
   if (cur() && cur().status === 'live') startTicker(); else stopTicker();
-}, () => toast('Não foi possível conectar ao banco.', 'bad'));
+}, () => { estadoBanco = 'erro'; toast('Não foi possível conectar ao banco.', 'bad'); mostraErroVeil('Sem conexão com o banco. Confira a internet.'); renderStatusCard(); });
+
+/* ===================== INTERCLASSE ===================== */
+/* Sem PIN: cada time é cadastrado pelo técnico (professor) neste aparelho; o juiz liga o "modo juiz" no próprio aparelho. */
+const ICJUIZ = 'jr_ic_juiz';
+let icSemAuto = false, icTab = 'chave', icSel = null, icTimer = null, icSig = '', icFotoAlvo = null;
+const icJuiz = () => localStorage.getItem(ICJUIZ) === '1';
+const icTeam = id => db.ic.teams.find(t => t.id === id);
+const icNome = id => { const t = icTeam(id); return t ? t.nome : 'A definir'; };
+const icMatch = id => db.ic.matches.find(m => m.id === id);
+const icFmt = ms => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const icDur = m => ((m && m.dur) || 20) * 60000;                    /* duração de cada tempo, em ms */
+const icLimite = m => icDur(m) * (m && m.half === 2 ? 2 : 1);
+const icElapsedRaw = m => !m ? 0 : Math.max(0, (m.base || 0) + (m.status === 'live' && m.t0 ? Date.now() - m.t0 : 0));
+const icElapsed = m => !m ? 0 : Math.min(icElapsedRaw(m), icLimite(m));
+const icAv = p => p.photo ? `<img class="av sm" src="${esc(p.photo)}" alt="">` : `<span class="av sm">${esc((p.nome || '?').trim().charAt(0).toUpperCase())}</span>`;
+const icEmJogo = m => m && (m.status === 'live' || m.status === 'paused' || m.status === 'intervalo');
+function icStats(m, pid) {
+  const s = { g: 0, a: 0, am: 0, ve: 0 };
+  ((m && m.events) || []).forEach(e => {
+    if (e.type === 'gol' && !e.anulado) { if (e.player === pid) s.g++; if (e.assist === pid) s.a++; }
+    else if (e.player === pid && (e.type === 'am' || e.type === 've')) s[e.type]++;
+  });
+  return s;
+}
+function icApito() {
+  try {
+    const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+    const ctx = new A();
+    [0, 0.35, 0.7].forEach(t => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 2900; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.2, ctx.currentTime + t); g.gain.setValueAtTime(0, ctx.currentTime + t + 0.25); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3); });
+    setTimeout(() => ctx.close(), 1500);
+  } catch (e) { /* sem som neste aparelho */ }
+}
+const icPodeEditar = t => icJuiz() || t.device === device();
+function icScore(m, node) {
+  let a = 0, b = 0;
+  ((m && m.events) || []).forEach(e => { if (e.type === 'gol' && !e.anulado) { if (e.team === node.a) a++; else if (e.team === node.b) b++; } });
+  return [a, b];
+}
+function icVencedor(node) {
+  if (node.bye) return node.a || node.b;
+  const m = node.m; if (!m || m.status !== 'fim') return null;
+  const [a, b] = icScore(m, node);
+  if (a > b) return node.a; if (b > a) return node.b;
+  return m.pen === node.a || m.pen === node.b ? m.pen : null;
+}
+/* monta o chaveamento (eliminatória simples; quem sobra no 1º turno passa direto) */
+function icChave() {
+  const seeds = db.ic.chave && db.ic.chave.seeds; if (!seeds || seeds.length < 2) return null;
+  let size = 2; while (size < seeds.length) size *= 2;
+  const s = seeds.concat(Array(size - seeds.length).fill(null));
+  const rounds = [], byId = {};
+  for (let r = 0, n = size / 2; n >= 1; r++, n /= 2) {
+    const row = [];
+    for (let i = 0; i < n; i++) {
+      const id = 'r' + r + 'm' + i; const node = { id, r, i };
+      if (r === 0) { node.a = s[i]; node.b = s[size - 1 - i]; node.bye = !(node.a && node.b); }
+      else { node.a = icVencedor(rounds[r - 1][2 * i]); node.b = icVencedor(rounds[r - 1][2 * i + 1]); node.bye = false; }
+      node.m = icMatch(id);
+      if (node.m && node.a && node.b && (node.m.a !== node.a || node.m.b !== node.b)) { node.m.a = node.a; node.m.b = node.b; }
+      row.push(node); byId[id] = node;
+    }
+    rounds.push(row);
+  }
+  const nomes = n => n === 1 ? 'Final' : n === 2 ? 'Semifinal' : n === 4 ? 'Quartas de final' : null;
+  rounds.forEach((row, r) => { row.nome = nomes(row.length) || ('Rodada ' + (r + 1)); });
+  return { rounds, byId, campeao: icVencedor(rounds[rounds.length - 1][0]) };
+}
+/* suspensão: cartão com minutos (tempo de jogo); 0 minutos = fora do resto do jogo */
+function icSuspensao(m, pid) {
+  if (!m || m.status === 'fim') return null;
+  const el = icElapsed(m); let res = null;
+  (m.events || []).forEach(e => {
+    if ((e.type !== 'am' && e.type !== 've') || e.player !== pid) return;
+    if (!e.mins) res = { fora: true };
+    else { const ate = e.at + e.mins * 60000; if (el < ate) res = res && res.fora ? res : { ate, resta: ate - el }; }
+  });
+  return res;
+}
+const icJogoAtivoDoTime = tid => db.ic.matches.find(m => icEmJogo(m) && (m.a === tid || m.b === tid));
+function icGarante(node) {
+  if (node.m) return node.m;
+  const m = { id: node.id, a: node.a, b: node.b, status: 'agendado', base: 0, t0: null, dur: 20, half: 1, hora: '', events: [] };
+  db.ic.matches.push(m); node.m = m; return m;
+}
+function icEventoTxt(e, m) {
+  const t = icNome(e.team);
+  const p = nm => { const tt = icTeam(e.team); const j = tt && tt.players.find(x => x.id === nm); return j ? j.nome : '?'; };
+  if (e.type === 'gol') return (e.anulado ? '<s>' : '') + `Gol de <b>${esc(p(e.player))}</b> (${esc(t)})` + (e.assist ? ` · assistência de ${esc(p(e.assist))}` : '') + (e.anulado ? '</s> <span class="muted">(anulado)</span>' : '');
+  const cor = e.type === 'am' ? 'Cartão amarelo' : 'Cartão vermelho';
+  const suspTxt = e.mins ? ` — fora por ${e.mins} min` : ' — fora do jogo';
+  return `${cor}: <b>${esc(p(e.player))}</b> (${esc(t)})${suspTxt}`;
+}
+
+function renderInterclasse() {
+  clearInterval(icTimer); icTimer = null;
+  const root = $('icRoot'), j = icJuiz();
+  const tabs = [['chave', 'Chaveamento'], ['jogo', 'Jogo'], ['times', 'Times'], ['rank', 'Destaques']];
+  root.innerHTML = `<div class="row between wrap"><h2 style="margin:0">Interclasse</h2>
+    <button class="${j ? 'btn-small' : 'btn-ghost'}" data-ica="juiz">${j ? 'Modo juiz: ligado' : 'Sou o juiz'}</button></div>
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-ictab="${k}" class="${icTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="icBody" class="stack"></div>`;
+  const body = $('icBody');
+  ({ chave: icViewChave, jogo: icViewJogo, times: icViewTimes, rank: icViewRank })[icTab](body);
+  root.onclick = icClick;
+  $('icFoto').onchange = async () => {
+    const f = $('icFoto').files[0]; $('icFoto').value = ''; if (!f || !icFotoAlvo) return;
+    const r = await photoEditor(f); if (!r) return;
+    const t = icTeam(icFotoAlvo.t), p = t && t.players.find(x => x.id === icFotoAlvo.p);
+    if (p && icPodeEditar(t)) { p.photo = r; save(); toast('Foto atualizada!', 'ok'); }
+  };
+  if (icTab === 'jogo' && icSel) { icSig = icAssinatura(); icTimer = setInterval(icTick, 1000); }
+}
+function icAssinatura() {
+  const m = icMatch(icSel); if (!m) return '';
+  const ch = icChave(); const node = ch && ch.byId[icSel]; if (!node) return '';
+  return [m.status, m.events.length, ...[node.a, node.b].flatMap(id => ((icTeam(id) || {}).players || []).map(p => { const s = icSuspensao(m, p.id); return s ? (s.fora ? 'F' : 'S') : '-'; }))].join('');
+}
+const icApitou = {};
+/* o aparelho do juiz grava o fim de cada tempo, em qualquer aba do site */
+function icAutoFim() {
+  if (!icJuiz() || estadoBanco !== 'ok') return;
+  let mudou = false;
+  db.ic.matches.forEach(m => {
+    if (m.status !== 'live' || icElapsedRaw(m) < icLimite(m)) return;
+    m.base = icLimite(m); m.t0 = null;
+    if ((m.half || 1) === 1) { m.status = 'intervalo'; toast('Apito! Fim do 1º tempo.'); } else { m.status = 'fim'; toast('Apito final! Jogo encerrado.'); }
+    const k = m.id + ':' + (m.half || 1); if (!icApitou[k]) { icApitou[k] = 1; icApito(); }
+    mudou = true;
+  });
+  if (mudou) save();
+}
+setInterval(icAutoFim, 2000);
+function icTick() {
+  if (location.hash !== '#/interclasse' || icTab !== 'jogo') { clearInterval(icTimer); icTimer = null; return; }
+  const m = icMatch(icSel); const c = $('icClock'); if (c) c.textContent = icFmt(icElapsed(m));
+  document.querySelectorAll('[data-susp]').forEach(el => {
+    const s = icSuspensao(m, el.dataset.susp); if (s && s.resta != null) el.textContent = 'volta em ' + icFmt(s.resta);
+  });
+  if (m && m.status === 'live' && icElapsedRaw(m) >= icLimite(m)) {
+    const k = m.id + ':' + (m.half || 1);
+    if (!icApitou[k]) { icApitou[k] = 1; icApito(); }
+  }
+  icAutoFim();
+  if (icAssinatura() !== icSig && !$('modal').open) renderInterclasse();
+}
+
+/* ---- Chaveamento ---- */
+function icCardJogo(node) {
+  const [a, b] = icScore(node.m, node);
+  const st = node.bye ? 'Passa direto' : !node.m || node.m.status === 'agendado' ? ('Agendado' + (node.m && node.m.hora ? ' · ' + esc(node.m.hora) : '')) : node.m.status === 'live' ? 'Ao vivo' : node.m.status === 'paused' ? 'Pausado' : node.m.status === 'intervalo' ? 'Intervalo' : 'Encerrado';
+  const w = icVencedor(node);
+  const lado = (id, g) => `<div class="row between"><span ${w && w === id ? 'class="neon"' : ''}>${esc(id ? icNome(id) : 'A definir')}</span><b>${node.bye || !node.m ? '' : g}</b></div>`;
+  const abrir = node.a && node.b && !node.bye;
+  return `<div class="card ic-match"><div class="row between"><span class="muted">${st}</span>${abrir ? `<button class="btn-ghost" data-ica="abrir" data-id="${node.id}">Abrir</button>` : ''}</div>${lado(node.a, a)}${lado(node.b, b)}</div>`;
+}
+function icViewChave(el) {
+  const ch = icChave(), j = icJuiz(), n = db.ic.teams.length;
+  let h = '';
+  if (!ch) {
+    h = `<div class="card"><h3>Chaveamento</h3><p class="muted">O chaveamento é montado automaticamente com os times cadastrados (${n} até agora). ${n < 2 ? 'Cadastre pelo menos 2 times na aba Times.' : ''}</p>
+      ${j && n >= 2 ? '<button class="btn" data-ica="gerar">Gerar chaveamento (sorteio)</button>' : (n >= 2 ? '<p class="muted">Peça ao juiz para gerar o chaveamento.</p>' : '')}</div>`;
+  } else {
+    if (ch.campeao) h += `<div class="card"><h3>Campeão</h3><p class="neon" style="font-size:22px;margin:0"><b>${esc(icNome(ch.campeao))}</b></p></div>`;
+    ch.rounds.forEach(row => { h += `<div class="card"><h3>${esc(row.nome)}</h3><div class="stack">${row.map(icCardJogo).join('')}</div></div>`; });
+    if (j) h += '<button class="btn-danger" data-ica="gerar">Refazer sorteio (apaga os jogos)</button>';
+  }
+  el.innerHTML = h;
+}
+
+/* ---- Jogo ---- */
+/* time sem número na camisa: mostra nome + série (turma) */
+const icRot = (p, t) => t && t.usaNum === false ? `${esc(p.nome)}${t.turma ? ' <small>(' + esc(t.turma) + ')</small>' : ''}` : `${p.num ? '#' + esc(p.num) + ' ' : ''}${esc(p.nome)}`;
+const icBloq = () => { try { return JSON.parse(localStorage.getItem('jr_ic_bloq') || '{}') || {}; } catch (e) { return {}; } };
+/* ---- Conquistas do Interclasse: mesmas conquistas do jogador, calculadas pelos jogos da escola ---- */
+const ICACH_IDS = ['estreante', 'gol1', 'gols5', 'gols10', 'gols50', 'gols300', 'hat', 'poker', 'ass1', 'ass5', 'ass10', 'chuva', 'jogos5', 'jogos20', 'craque1', 'craque5', 'fair', 'popular'];
+function icAggs(pid) {
+  const a = { gols: 0, ass: 0, jogos: 0, maxG: 0, maxA: 0, clean: 0, semCartao: 0, craque: 0, votos: 0 };
+  const t = db.ic.teams.find(x => x.players.some(p => p.id === pid));
+  db.ic.matches.forEach(m => {
+    const st = icStats(m, pid);
+    a.gols += st.g; a.ass += st.a; a.maxG = Math.max(a.maxG, st.g); a.maxA = Math.max(a.maxA, st.a);
+    if (m.status === 'fim' && t && (m.a === t.id || m.b === t.id)) {
+      a.jogos++; if (!st.am && !st.ve) a.semCartao++;
+      const cont = {}; Object.values(db.ic.votes[m.id] || {}).forEach(x => { cont[x] = (cont[x] || 0) + 1; });
+      const top = Object.entries(cont).sort((x, y) => y[1] - x[1])[0];
+      if (top && top[0] === pid) a.craque++;
+    }
+  });
+  Object.values(db.ic.votes).forEach(v => Object.values(v).forEach(x => { if (x === pid) a.votos++; }));
+  return a;
+}
+function icConquistas(p) {
+  const a = icAggs(p.id);
+  return ACH.filter(x => ICACH_IDS.includes(x.id)).map(x => { const v = x.id === 'popular' ? a.votos : x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
+}
+function icModalConquistas(t, p) {
+  const ach = icConquistas(p), n = ach.filter(x => x.ok).length;
+  openModal(`<h3>${esc(p.nome)} <small class="muted">(${esc(t.nome)})</small></h3><h4>Conquistas do interclasse · ${n} de ${ach.length}</h4>
+    <div class="ach-grid">${ach.map(x => `<div class="ach ${x.ok ? 'on' : 'lock'}"><span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span><div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small>${x.ok ? '<small class="neon">Desbloqueada</small>' : `<div class="bar"><i style="width:${Math.min(100, Math.round(x.v / x.meta * 100))}%"></i></div><small>${Math.min(x.v, x.meta)} / ${x.meta}</small>`}</div></div>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><button class="btn-ghost" type="button" id="icCqX">Fechar</button></div>`);
+  $('icCqX').onclick = () => $('modal').close();
+}
+function icPerfil() { try { return JSON.parse(localStorage.getItem('jr_ic_voter') || 'null'); } catch (e) { return null; } }
+function icJogadoresDoJogo(m, node) {
+  /* quem está em campo: titulares + quem teve algum lance */
+  return [node.a, node.b].flatMap(id => ((icTeam(id) || {}).players || []).filter(p => p.tit !== false || (m && m.events.some(e => e.player === p.id || e.assist === p.id))).map(p => ({ ...p, teamId: id, time: icNome(id) })));
+}
+function icCartaoJog(p, t, m, j) {
+  const st = icStats(m, p.id), s = icSuspensao(m, p.id);
+  const bd = (st.g ? `<span class="bd">${IC.gol}${st.g}</span>` : '') + (st.a ? `<span class="bd">${IC.ass}${st.a}</span>` : '') + (st.am ? `<span class="bd">${IC.am}${st.am}</span>` : '') + (st.ve ? `<span class="bd">${IC.ve}${st.ve}</span>` : '');
+  const btn = (act, ic, extra) => `<button class="ic-b" data-ica="${act}" data-t="${t.id}" data-p="${p.id}" ${extra || ''} aria-label="${act}">${ic}</button>`;
+  return `<div class="ic-pl${s ? ' susp' : ''}"><div class="row">${icAv(p)}<div class="ic-nm"><b>${icRot(p, t)}</b>
+    ${s ? `<small>${s.fora ? 'fora do jogo' : '<span data-susp="' + p.id + '">volta em ' + icFmt(s.resta) + '</span>'}</small>` : ''}<div class="ic-bd">${bd}</div></div></div>
+    ${j && m && m.status !== 'fim' ? `<div class="ic-btns">${btn('gol', IC.gol)}${btn('car', IC.am, 'data-c="am"')}${btn('car', IC.ve, 'data-c="ve"')}</div>` : ''}</div>`;
+}
+function icColuna(id, m, j) {
+  const t = icTeam(id); if (!t) return '<div></div>';
+  const tit = t.players.filter(p => p.tit !== false), ban = t.players.filter(p => p.tit === false);
+  return `<div class="ic-col"><h4>${esc(t.nome)}</h4>
+    <small class="muted">Titulares</small>${tit.map(p => icCartaoJog(p, t, m, j)).join('') || '<p class="muted">—</p>'}
+    <small class="muted">Banco</small>${ban.map(p => icCartaoJog(p, t, m, j)).join('') || '<p class="muted">—</p>'}</div>`;
+}
+function icViewJogo(el) {
+  const ch = icChave(), j = icJuiz();
+  if (!ch) { el.innerHTML = '<div class="card"><p class="muted">O chaveamento ainda não foi gerado.</p></div>'; return; }
+  if (!icSel && !icSemAuto) { const v = db.ic.matches.find(x => icEmJogo(x)); if (v) icSel = v.id; }
+  const node = icSel && ch.byId[icSel];
+  if (!node || !node.a || !node.b || node.bye) {
+    const lista = Object.values(ch.byId).filter(n => n.a && n.b && !n.bye);
+    el.innerHTML = `<div class="card"><h3>Escolha o jogo</h3>${lista.length ? '<div class="stack">' + lista.map(icCardJogo).join('') + '</div>' : '<p class="muted">Nenhum jogo disponível ainda.</p>'}</div>`;
+    return;
+  }
+  const m = node.m, status = m ? m.status : 'agendado', [ga, gb] = icScore(m, node);
+  const nome = { agendado: 'Agendado', live: 'Ao vivo', paused: 'Pausado', intervalo: 'Intervalo', fim: 'Encerrado' }[status];
+  const tempoTxt = status === 'fim' ? 'Fim' : (m && m.half === 2 ? '2º tempo' : '1º tempo');
+  /* placar no meio, um time de cada lado */
+  let h = `<div class="card"><div class="row between"><button class="btn-ghost" data-ica="voltar">← Jogos</button><span class="pill">${nome}${m && m.hora ? ' · ' + esc(m.hora) : ''}</span></div>
+    <div class="ic-placar"><div><small>${esc(icNome(node.a))}</small><b>${ga}</b></div><div><div class="ic-clock" id="icClock">${icFmt(icElapsed(m))}</div><small>${tempoTxt}</small></div><div><small>${esc(icNome(node.b))}</small><b>${gb}</b></div></div>`;
+  if (j && status !== 'fim') {
+    if (status === 'agendado') h += `<div class="row wrap" style="margin-top:10px">${[node.a, node.b].map(id => `<label style="flex:1;min-width:140px">${esc(icNome(id))} usa número na camisa?<select data-usanum="${id}"><option value="1" ${(icTeam(id) || {}).usaNum === false ? '' : 'selected'}>Sim</option><option value="0" ${(icTeam(id) || {}).usaNum === false ? 'selected' : ''}>Não (nome e série)</option></select></label>`).join('')}</div>
+      <div class="row wrap" style="margin-top:10px"><label style="flex:1;min-width:120px">Minutos por tempo<input id="icDur" type="number" min="1" max="90" value="${(m && m.dur) || 20}"></label><label style="flex:1;min-width:120px">Horário<input id="icHora" maxlength="8" placeholder="09:00" value="${esc((m && m.hora) || '')}"></label></div>`;
+    h += `<div class="row wrap" style="margin-top:10px">${status === 'live' ? '<button class="btn-ghost" data-ica="pause">Pausar</button>'
+      : status === 'intervalo' ? '<button class="btn-small" data-ica="play2">Iniciar 2º tempo</button>'
+      : `<button class="btn-small" data-ica="play">${status === 'agendado' ? 'Iniciar jogo' : 'Continuar'}</button>`}
+      ${m && m.events.length ? '<button class="btn-ghost" data-ica="desfazer">Desfazer último</button>' : ''}
+      <button class="btn-danger" data-ica="fim">Encerrar jogo</button></div>
+      <p class="muted">Toque na bola do jogador para marcar o gol (o site pergunta a assistência). Cartão amarelo/vermelho direto no nome. O apito toca sozinho no fim de cada tempo.</p>`;
+  } else if (!j && status !== 'fim') h += '<p class="muted">O juiz controla o jogo. Esta tela atualiza sozinha.</p>';
+  if (j && status === 'fim') {
+    if (ga === gb && !(m.pen === node.a || m.pen === node.b)) h += `<p class="muted">Empate. Quem venceu nos pênaltis?</p><div class="row wrap"><button class="btn-small" data-ica="pen" data-team="${node.a}">${esc(icNome(node.a))}</button><button class="btn-small" data-ica="pen" data-team="${node.b}">${esc(icNome(node.b))}</button></div>`;
+    h += '<div class="row" style="margin-top:8px"><button class="btn-ghost" data-ica="reabrir">Reabrir jogo (corrigir)</button></div>';
+  }
+  h += '</div>';
+  /* elencos: titulares e banco, lado a lado */
+  h += `<div class="ic-cols">${icColuna(node.a, m, j)}${icColuna(node.b, m, j)}</div>`;
+  /* craques do jogo */
+  const craques = icJogadoresDoJogo(m, node).map(p => ({ p, st: icStats(m, p.id) })).filter(x => x.st.g || x.st.a).sort((x, y) => (y.st.g * 2 + y.st.a) - (x.st.g * 2 + x.st.a));
+  h += `<div class="card"><h3>Craques do jogo</h3>${craques.map(x => `<div class="row between"><span>${esc(x.p.nome)} <small class="muted">${esc(x.p.time)}</small></span><span class="ic-cr">${x.st.g ? IC.gol + x.st.g + ' ' : ''}${x.st.a ? IC.ass + x.st.a : ''}</span></div>`).join('') || '<p class="muted">Ainda sem gols ou assistências.</p>'}</div>`;
+  /* lances (o juiz pode anular um gol) */
+  const evs = (m ? m.events : []).slice().reverse();
+  h += `<div class="card"><h3>Lances</h3>${evs.length ? evs.map(e => `<div class="ic-ev">${e.type === 'gol' ? IC.gol : e.type === 'am' ? IC.am : IC.ve}<span class="muted">${Math.floor(e.at / 60000)}'</span><span style="flex:1">${icEventoTxt(e, m)}</span>${j && e.type === 'gol' && status !== 'fim' ? `<button class="btn-ghost" data-ica="anular" data-e="${e.id}">${e.anulado ? 'Validar' : 'Anular'}</button>` : ''}</div>`).join('') : '<p class="muted">Nenhum lance ainda.</p>'}</div>`;
+  /* votação: só quem está jogando, e nunca os alunos dos times que estão em campo */
+  if (m && m.status !== 'agendado') h += icBlocoVoto(m, node);
+  el.innerHTML = h;
+  if (j && status === 'agendado') {
+    $('icDur').onchange = () => { const mm = icGarante(node); mm.dur = Math.max(1, Math.min(90, parseInt($('icDur').value, 10) || 20)); save(); };
+    el.querySelectorAll('[data-usanum]').forEach(sel => sel.onchange = () => { const t = icTeam(sel.dataset.usanum); if (t) { t.usaNum = sel.value === '1'; save(); } });
+    $('icHora').onchange = () => { const mm = icGarante(node); mm.hora = $('icHora').value.trim(); save(); };
+  }
+  const fv = $('icFormVoter');
+  if (fv) fv.onsubmit = e => {
+    e.preventDefault();
+    const nomeV = $('icVNome').value.trim(); if (!nomeV) return;
+    if (temOfensa(nomeV)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
+    localStorage.setItem('jr_ic_voter', JSON.stringify({ nome: nomeV, team: $('icVTeam').value }));
+    renderInterclasse();
+  };
+}
+function icBlocoVoto(m, node) {
+  const votos = db.ic.votes[m.id] || {}, meu = votos[device()], perfil = icPerfil();
+  const jogadores = icJogadoresDoJogo(m, node);
+  const cont = {}; Object.values(votos).forEach(pid => { cont[pid] = (cont[pid] || 0) + 1; });
+  let h = `<div class="card"><h3>Votação — ${esc(icNome(node.a))} x ${esc(icNome(node.b))}</h3>`;
+  if (!perfil) {
+    h += `<form id="icFormVoter"><p class="muted">Para votar, diga seu nome e de qual turma/time você é. Quem é de um dos times que estão jogando não pode votar neste jogo.</p>
+      <label>Seu nome<input id="icVNome" maxlength="40" required></label>
+      <label>Sua turma/time<select id="icVTeam"><option value="">Outra turma / visitante</option>${db.ic.teams.map(t => `<option value="${t.id}">${esc(t.nome)}</option>`).join('')}</select></label>
+      <button class="btn" type="submit">Continuar</button></form>`;
+  } else if (!meu && (icBloq()[m.id] || perfil.team === node.a || perfil.team === node.b)) {
+    h += `<p class="muted">${esc(perfil.nome)}, ${icBloq()[m.id] ? 'este aparelho não pode votar neste jogo.' : 'você é do time ' + esc(icNome(perfil.team)) + ', que está jogando. Só outras turmas votam neste jogo.'}</p>`;
+  } else if (!meu) {
+    h += `<p class="muted">Quem está jogando melhor? Toque no jogador. Um voto por aparelho.</p><div class="chips">${jogadores.map(p => `<button class="chip" data-ica="votar" data-p="${p.id}">${esc(p.nome)} <small>(${esc(p.time)})</small></button>`).join('')}</div>`;
+  } else {
+    const top = Object.entries(cont).sort((a, b) => b[1] - a[1]);
+    h += '<p class="muted">Voto registrado. Resultado parcial:</p>' + top.map(([pid, n], i) => { const p = jogadores.find(x => x.id === pid); return `<div class="row between"><span ${i === 0 ? 'class="neon"' : ''}>${esc(p ? p.nome : '?')}</span><b>${n}</b></div>`; }).join('');
+  }
+  if (perfil) h += '<p class="muted"><button class="link-btn" data-ica="trocaPerfil">Não sou ' + esc(perfil.nome) + '</button></p>';
+  return h + '</div>';
+}
+
+/* ---- Times ---- */
+function icViewTimes(el) {
+  const j = icJuiz();
+  let h = `<form id="icFormTime" class="card"><h3>Cadastrar time</h3><p class="muted">Sem PIN. Só quem cadastra o time (neste aparelho) pode editar depois.</p>
+    <label>Nome do time<input id="icTNome" maxlength="30" required></label>
+    <label>Turma<input id="icTTurma" maxlength="20" placeholder="ex.: 6º ano A"></label>
+    <label>Técnico (professor)<input id="icTTec" maxlength="40" required></label>
+    <button class="btn" type="submit">Cadastrar time</button></form>`;
+  h += db.ic.teams.map(t => {
+    const ed = icPodeEditar(t), jogoAt = icJogoAtivoDoTime(t.id);
+    return `<div class="card"><div class="row between"><h3 style="margin:0">${esc(t.nome)}</h3>${ed ? `<button class="btn-danger" data-ica="delTime" data-id="${t.id}">Excluir</button>` : ''}</div>
+      <p class="muted">${esc(t.turma || '')} · Técnico: ${esc(t.tecnico)} · ${t.players.length} aluno(s)</p>
+      <div class="stack">${t.players.map(p => {
+        const s = jogoAt && icSuspensao(jogoAt, p.id);
+        return `<div class="row between" style="gap:8px"><span class="row" style="gap:8px;${s ? 'opacity:.5;text-decoration:line-through' : ''}">${ed ? `<button class="photo-btn" data-ica="foto" data-id="${t.id}" data-p="${p.id}" aria-label="Foto">${icAv(p)}</button>` : icAv(p)}<span>${icRot(p, t)}${s ? ' <small>(' + (s.fora ? 'fora do jogo' : 'indisponível · volta em ' + icFmt(s.resta)) + ')</small>' : ''}</span></span>${ed ? `<span class="row" style="gap:6px"><button class="btn-ghost" data-ica="conq" data-id="${t.id}" data-p="${p.id}" aria-label="Conquistas">${IC.trofeu}${icConquistas(p).filter(x => x.ok).length}</button><button class="btn-ghost" data-ica="tit" data-id="${t.id}" data-p="${p.id}">${p.tit === false ? 'Banco' : 'Titular'}</button><button class="btn-ghost" data-ica="delJog" data-id="${t.id}" data-p="${p.id}">✕</button></span>` : `<small class="muted">${p.tit === false ? 'Banco' : 'Titular'}</small>`}</div>`;
+      }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}</div>
+      ${ed ? `<form class="row wrap icFormJog" data-id="${t.id}" style="margin-top:10px"><input name="nome" maxlength="40" placeholder="Nome do aluno" required style="flex:2;min-width:140px"><input name="num" maxlength="2" inputmode="numeric" placeholder="Nº" style="flex:1;min-width:60px"><button class="btn-small" type="submit">Adicionar</button></form>` : ''}</div>`;
+  }).join('') || '<div class="card"><p class="muted">Nenhum time cadastrado ainda.</p></div>';
+  el.innerHTML = h;
+  $('icFormTime').onsubmit = e => {
+    e.preventDefault();
+    const nome = $('icTNome').value.trim(), tec = $('icTTec').value.trim();
+    if (!nome || !tec) return;
+    if (temOfensa(nome) || temOfensa(tec)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
+    if (db.ic.teams.some(t => t.nome.toLowerCase() === nome.toLowerCase())) return toast('Já existe um time com esse nome.', 'bad');
+    db.ic.teams.push({ id: novoId('t'), nome, turma: $('icTTurma').value.trim(), tecnico: tec, device: device(), players: [] });
+    save(); toast('Time cadastrado!');
+    if (db.ic.chave) toast('Atenção: o chaveamento já foi gerado; este time só entra se o juiz refizer o sorteio.', 'bad');
+  };
+  el.querySelectorAll('.icFormJog').forEach(f => f.onsubmit = e => {
+    e.preventDefault();
+    const t = icTeam(f.dataset.id); if (!t || !icPodeEditar(t)) return;
+    const nome = f.nome.value.trim(); if (!nome) return;
+    if (temOfensa(nome)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
+    if (t.players.length >= 25) return toast('Máximo de 25 alunos por time.', 'bad');
+    t.players.push({ id: novoId('a'), nome, num: f.num.value.replace(/\D/g, '').slice(0, 2), tit: t.players.filter(x => x.tit !== false).length < 11 });
+    save();
+  });
+}
+
+/* ---- Destaques ---- */
+function icViewRank(el) {
+  const gols = {}, ass = {}, jogadores = {};
+  db.ic.teams.forEach(t => t.players.forEach(p => { jogadores[p.id] = { nome: p.nome, time: t.nome }; }));
+  db.ic.matches.forEach(m => m.events.forEach(e => {
+    if (e.type !== 'gol' || e.anulado) return;
+    gols[e.player] = (gols[e.player] || 0) + 1; if (e.assist) ass[e.assist] = (ass[e.assist] || 0) + 1;
+  }));
+  const votos = {};
+  Object.values(db.ic.votes).forEach(v => Object.values(v).forEach(pid => { votos[pid] = (votos[pid] || 0) + 1; }));
+  const lista = (obj, tit) => { const l = Object.entries(obj).filter(([id]) => jogadores[id]).sort((a, b) => b[1] - a[1]).slice(0, 10);
+    return `<div class="card"><h3>${tit}</h3>${l.map(([id, n], i) => `<div class="row between"><span>${i + 1}. ${esc(jogadores[id].nome)} <small class="muted">${esc(jogadores[id].time)}</small></span><b>${n}</b></div>`).join('') || '<p class="muted">Ainda sem dados.</p>'}</div>`; };
+  const trof = {}; db.ic.teams.forEach(t => t.players.forEach(p => { trof[p.id] = icConquistas(p).filter(x => x.ok && x.id !== 'estreante').length; }));
+  Object.keys(trof).forEach(k => { if (!trof[k]) delete trof[k]; });
+  el.innerHTML = lista(gols, 'Artilharia') + lista(ass, 'Assistências') + lista(votos, 'Mais votados (melhor da partida)') + lista(trof, 'Mais conquistas');
+}
+
+/* ---- Ações (cliques) ---- */
+function icClick(e) {
+  const tb = e.target.closest('[data-ictab]');
+  if (tb) { icTab = tb.dataset.ictab; icSemAuto = false; renderInterclasse(); return; }
+  const b = e.target.closest('[data-ica]'); if (!b) return;
+  const a = b.dataset.ica, j = icJuiz();
+  if (a === 'juiz') { localStorage.setItem(ICJUIZ, j ? '0' : '1'); renderInterclasse(); toast(j ? 'Modo juiz desligado.' : 'Modo juiz ligado neste aparelho.'); return; }
+  if (a === 'abrir') { icSemAuto = false; icSel = b.dataset.id; icTab = 'jogo'; renderInterclasse(); window.scrollTo(0, 0); return; }
+  if (a === 'voltar') { icSel = null; icSemAuto = true; renderInterclasse(); return; }
+  if (a === 'votar') {
+    const m = icMatch(icSel); if (!m || m.status === 'agendado') return;
+    const pf = icPerfil(); if (!pf) return toast('Diga seu nome e turma antes de votar.', 'bad');
+    if (icBloq()[m.id]) return toast('Este aparelho não pode votar neste jogo.', 'bad');
+    if (!icJogadoresDoJogo(m, { a: m.a, b: m.b }).some(x => x.id === b.dataset.p)) return;
+    if (pf.team && (pf.team === m.a || pf.team === m.b)) return toast('Alunos dos times que estão jogando não votam neste jogo.', 'bad');
+    db.ic.votes[m.id] = db.ic.votes[m.id] || {};
+    if (db.ic.votes[m.id][device()]) return toast('Você já votou.', 'bad');
+    db.ic.votes[m.id][device()] = b.dataset.p; save(); toast('Voto registrado!'); return;
+  }
+  if (a === 'delTime') {
+    const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return;
+    const naChave = db.ic.chave && db.ic.chave.seeds.includes(t.id);
+    if (naChave && !j) return toast('Este time já está no chaveamento. Peça ao juiz.', 'bad');
+    if (!confirm(naChave ? 'Excluir o time vai apagar o chaveamento e os jogos. Continuar?' : 'Excluir o time ' + t.nome + '?')) return;
+    db.ic.teams = db.ic.teams.filter(x => x.id !== t.id);
+    if (naChave) { db.ic.chave = null; db.ic.matches = []; db.ic.votes = {}; }
+    save(); return;
+  }
+  if (a === 'tit') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; const p = t.players.find(x => x.id === b.dataset.p); if (p) { p.tit = p.tit === false; save(); } return; }
+  if (a === 'foto') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; icFotoAlvo = { t: t.id, p: b.dataset.p }; $('icFoto').click(); return; }
+  if (a === 'trocaPerfil') {
+    const pf = icPerfil(), mm = icMatch(icSel);
+    if (pf && pf.team && mm && (pf.team === mm.a || pf.team === mm.b)) { const bl = icBloq(); bl[mm.id] = 1; localStorage.setItem('jr_ic_bloq', JSON.stringify(bl)); }
+    localStorage.removeItem('jr_ic_voter'); renderInterclasse(); return;
+  }
+  if (a === 'conq') { const t = icTeam(b.dataset.id), p = t && t.players.find(x => x.id === b.dataset.p); if (p) icModalConquistas(t, p); return; }
+  if (a === 'delJog') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; t.players = t.players.filter(p => p.id !== b.dataset.p); save(); return; }
+  /* daqui pra baixo: só o juiz */
+  if (!j) return toast('Só o juiz pode fazer isso. Toque em "Sou o juiz".', 'bad');
+  if (a === 'gerar') {
+    if (db.ic.teams.length < 2) return toast('Cadastre pelo menos 2 times.', 'bad');
+    if ((db.ic.chave || db.ic.matches.length) && !confirm('Refazer o sorteio apaga todos os jogos e votos do interclasse. Continuar?')) return;
+    const ids = db.ic.teams.map(t => t.id);
+    for (let i = ids.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [ids[i], ids[k]] = [ids[k], ids[i]]; }
+    db.ic.chave = { seeds: ids }; db.ic.matches = []; db.ic.votes = {}; icSel = null; save(); return;
+  }
+  const ch = icChave(), node = ch && icSel && ch.byId[icSel]; if (!node) return;
+  const m = icGarante(node);
+  if (a === 'play') { if (m.status !== 'agendado' && m.status !== 'paused') return; m.status = 'live'; m.t0 = Date.now(); m.half = m.half || 1; save(); return; }
+  if (a === 'play2') { if (m.status !== 'intervalo') return; m.half = 2; m.base = icDur(m); m.status = 'live'; m.t0 = Date.now(); save(); return; }
+  if (a === 'pause') { if (m.status !== 'live') return; m.base = icElapsed(m); m.status = 'paused'; m.t0 = null; save(); return; }
+  if (a === 'fim') { if (!confirm('Encerrar este jogo?')) return; m.base = icElapsed(m); m.status = 'fim'; m.t0 = null; save(); return; }
+  if (a === 'reabrir') { m.status = 'paused'; m.pen = null; save(); return; }
+  if (a === 'pen') { m.pen = b.dataset.team; save(); return; }
+  if (a === 'desfazer') { m.events = m.events.slice(0, -1); save(); return; }
+  if (a === 'anular') { const ev = m.events.find(x => x.id === b.dataset.e); if (ev) { ev.anulado = !ev.anulado; save(); } return; }
+  if (a === 'gol') return icModalGol(node, b.dataset.t, b.dataset.p);
+  if (a === 'car') return icModalCartao(node, b.dataset.t, b.dataset.p, b.dataset.c);
+}
+function icModalGol(node, tid, pid) {
+  const t = icTeam(tid), art = t && t.players.find(x => x.id === pid); if (!art) return;
+  const m = icMatch(node.id), outros = t.players.filter(x => x.id !== pid);
+  const grupo = (tit, lista) => lista.length ? `<small class="muted">${tit}</small><div class="ic-ass">${lista.map(p => `<button class="ic-as" data-as="${p.id}">${icAv(p)}<span>${icRot(p, t)}</span></button>`).join('')}</div>` : '';
+  openModal(`<h3>Gol de ${esc(art.nome)} <small class="muted">(${esc(t.nome)})</small></h3><p class="muted">Quem deu a assistência? Todos os jogadores do ${esc(t.nome)}:</p>
+    ${grupo('Titulares', outros.filter(p => p.tit !== false))}${grupo('Banco', outros.filter(p => p.tit === false))}
+    <button class="ic-as" data-as="" style="margin-top:8px;width:100%;justify-content:center">Sem assistência</button>
+    <div class="row" style="margin-top:10px"><button class="btn-ghost" type="button" id="icGX">Cancelar</button></div>`);
+  $('icGX').onclick = () => $('modal').close();
+  $('modalBody').querySelectorAll('[data-as]').forEach(bt => bt.onclick = () => {
+    const mm = icMatch(node.id) || icGarante(node);
+    if (mm.status === 'fim') { $('modal').close(); return; }
+    const antes = new Set(icConquistas(art).filter(x => x.ok).map(x => x.id));
+    const art2 = bt.dataset.as ? t.players.find(x => x.id === bt.dataset.as) : null, antes2 = art2 ? new Set(icConquistas(art2).filter(x => x.ok).map(x => x.id)) : null;
+    mm.events.push({ id: novoId('e'), type: 'gol', team: tid, player: pid, assist: bt.dataset.as || null, at: icElapsed(mm), anulado: false });
+    $('modal').close();
+    icConquistas(art).filter(x => x.ok && !antes.has(x.id)).forEach(x => toast(`${art.nome} desbloqueou: ${x.nome}!`, 'ok'));
+    if (art2) icConquistas(art2).filter(x => x.ok && !antes2.has(x.id)).forEach(x => toast(`${art2.nome} desbloqueou: ${x.nome}!`, 'ok'));
+    save();
+  });
+}
+function icModalCartao(node, tid, pid, cor) {
+  const t = icTeam(tid), p = t && t.players.find(x => x.id === pid); if (!p) return;
+  openModal(`<h3>${cor === 'am' ? 'Cartão amarelo' : 'Cartão vermelho'} — ${esc(p.nome)}</h3><form id="icFCar">
+    <label>Minutos fora do jogo<input id="icCM" type="number" min="0" max="60" value="${cor === 'am' ? 2 : 5}"></label>
+    <p class="muted">O nome fica indisponível e volta sozinho quando o tempo (do cronômetro do jogo) acabar. 0 = fora do jogo todo.</p>
+    <div class="row"><button class="btn-ghost" type="button" id="icCX">Cancelar</button><button class="btn-small" type="submit">Aplicar</button></div></form>`);
+  $('icCX').onclick = () => $('modal').close();
+  $('icFCar').onsubmit = e => {
+    e.preventDefault();
+    const mm = icMatch(node.id) || icGarante(node);
+    mm.events.push({ id: novoId('e'), type: cor, team: tid, player: pid, mins: Math.max(0, Math.min(60, parseInt($('icCM').value, 10) || 0)), at: icElapsed(mm) });
+    $('modal').close(); save();
+  };
+}
+
 
 route();
