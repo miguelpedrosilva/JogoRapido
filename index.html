@@ -67,6 +67,8 @@
         <small>A união com o Futebol Evolution, o site de treino para atletas, chega em 2027.</small>
       </div>
       <div class="card" id="matchStatus"></div>
+      <div class="card" id="agendaHome"></div>
+      <div class="card" id="relHome"></div>
     </div>
 
     <div id="tab-quem" class="stack hidden"></div>
@@ -80,7 +82,6 @@
 
     <form id="formJog" class="card narrow hidden">
       <h2>Cadastro do jogador</h2>
-      <label>PIN de acesso (uso único)<input id="cPin" autocomplete="off" placeholder="JR-000" maxlength="10" required></label>
       <label>Nome completo<input id="cNome" maxlength="60" required></label>
       <div class="radios">
         <span class="lbl">Tem apelido?</span>
@@ -88,16 +89,20 @@
         <label><input type="radio" name="apelidoSN" value="sim"> Sim</label>
       </div>
       <label id="boxApelido" class="hidden">Apelido<input id="cApelido" maxlength="20"></label>
-      <label>Posição principal<select id="cPos"></select></label>
       <div class="grid2 tight">
-        <label>Camisa (1 a 99)<select id="cCamisa"></select></label>
-        <label>Modalidade
-          <select id="cMod"><option>Campo</option><option>Quadra</option><option>Os dois</option></select>
-        </label>
+        <label>Idade<input id="cIdade" type="number" inputmode="numeric" min="5" max="99" required></label>
+        <label>Ano<select id="cAno" required></select></label>
       </div>
+      <label>Sala (opcional)<input id="cSala" maxlength="3" placeholder="ex.: A"></label>
+      <div class="mods-box"><span class="lbl">Modalidades que você joga</span><div id="cMods" class="mods"></div></div>
+      <label>Você é<select id="cSexo"><option value="M">Menino</option><option value="F">Menina</option></select></label>
+      <label>Posição principal<select id="cPos"></select></label>
+      <label>Perna que você chuta (opcional)<select id="cPe"><option value="">—</option><option>Direita</option><option>Esquerda</option><option>Os dois</option></select></label>
+      <label>Camisa (1 a 99)<select id="cCamisa"></select></label>
       <label>Time<select id="cTime"><option value="A">Time A</option><option value="B">Time B</option></select></label>
       <label>Foto de perfil (opcional)<input id="cFoto" type="file" accept="image/*"></label>
       <div id="cFotoPrev" class="foto-prev"></div>
+      <label class="check"><input type="checkbox" id="cSemFoto"> Prefiro não colocar foto (aparece a inicial do meu nome)</label>
       <label class="check"><input type="checkbox" id="cAuth"> Autorizo o uso da minha foto</label>
       <button class="btn" type="submit">Criar meu perfil</button>
     </form>
@@ -107,15 +112,29 @@
 
   <!-- ===================== TÉCNICO ===================== -->
   <section class="page hidden" data-page="tecnico">
+    <div id="capPanel" class="stack"></div>
+    <input id="capFotoIn" type="file" accept="image/*" class="hidden">
     <div id="tecAviso" class="card narrow hidden"></div>
 
     <form id="formTec" class="card narrow hidden">
       <h2>Cadastro do técnico</h2>
-      <label>PIN de acesso (uso único)<input id="tPin" autocomplete="off" placeholder="TEC-XXXX" maxlength="12" required></label>
       <label>Seu nome<input id="tNome" maxlength="60" required></label>
+      <div class="radios"><span class="lbl">Eu sou</span>
+        <label><input type="radio" name="tTipo" value="capitao" checked> Capitão da sala</label>
+        <label><input type="radio" name="tTipo" value="professor"> Professor</label>
+      </div>
+      <div class="grid2 tight">
+        <label>Turma (ano)<select id="tAno" required></select></label>
+        <label>Sala (opcional)<input id="tSala" maxlength="3" placeholder="ex.: A"></label>
+      </div>
+      <p class="muted" style="margin:-4px 0 10px">Só um capitão ou professor por turma.</p>
+      <label>Modalidade do time<select id="tModIc"><option value="campo">Futebol de campo (11 titulares)</option><option value="quadra">Futsal de quadra (5 titulares)</option></select></label>
+      <label>Nome do time da turma (opcional)<input id="tNomeIc" maxlength="30" placeholder="ex.: Os Invencíveis"></label>
+      <label>Sua camisa, se for jogar (opcional)<input id="tCamisa" maxlength="2" inputmode="numeric" placeholder="ex.: 10"></label>
       <label>Time<select id="tTime"></select></label>
       <label>Foto (opcional)<input id="tFoto" type="file" accept="image/*"></label>
       <div id="tFotoPrev" class="foto-prev"></div>
+      <label class="check"><input type="checkbox" id="tSemFoto"> Prefiro não colocar foto (aparece a inicial do meu nome)</label>
       <button class="btn" type="submit">Cadastrar técnico</button>
     </form>
 
@@ -169,23 +188,24 @@
       <div class="card">
         <h3>Pré-jogo</h3>
         <div class="grid2 tight">
-          <label>Local<input id="pLocal" maxlength="80" placeholder="Ex.: Campinho do Distrito"></label>
-          <label>Data e horário do jogo<input id="pDate" type="datetime-local"></label>
-          <label>Clima
-            <select id="pClima"><option>Sol</option><option>Nublado</option><option>Calor forte</option><option>Frio</option><option>Chuva</option></select>
-          </label>
-          <label>Gramado
-            <select id="pGram"><option>Seco</option><option>Bom</option><option>Molhado</option></select>
-          </label>
-          <label>Período<select id="pPeriodo"><option>Dia</option><option>Noite</option></select></label>
-          <label class="check"><input type="checkbox" id="pIlum"> Tem iluminação</label>
+          <label>Data e horário (opcional)<input id="pDate" type="datetime-local"></label>
           <label>Modalidade<select id="pMod"><option>Campo</option><option>Quadra</option></select></label>
           <label>Tipo<select id="pTipo"><option>Amistoso</option><option>Valendo</option></select></label>
           <label>Minutos por tempo<input id="pTempo" type="number" min="5" max="60" value="20"></label>
           <label>Data do próximo jogo (opcional)<input id="pProx" type="datetime-local"></label>
         </div>
-        <div id="pVeredito" class="veredito"></div>
         <button class="btn-small" id="btnSalvarPre">Salvar pré-jogo</button>
+      </div>
+
+      <div class="card">
+        <h3>Agenda de peladas</h3>
+        <p class="muted">Marque a próxima pelada. Todo mundo vê na tela inicial e na aba Agenda do Interclasse.</p>
+        <div class="grid2 tight">
+          <label>Data e horário<input id="agQuando" type="datetime-local"></label>
+          <label>Local (opcional)<input id="agLocal" maxlength="40"></label>
+        </div>
+        <button class="btn-small" id="btnAgAdd" type="button">Marcar na agenda</button>
+        <div id="agList" style="margin-top:10px"></div>
       </div>
 
       <div class="card">
@@ -342,6 +362,6 @@
 <dialog id="modal"><div id="modalBody"></div></dialog>
 <div id="printArea"></div>
 
-<script type="module" src="script.js?v=5"></script>
+<script type="module" src="script.js?v=12"></script>
 </body>
-</html>
+</html> 

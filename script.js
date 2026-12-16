@@ -1,6 +1,6 @@
 import { MUSICAS } from './musicas.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getFirestore, doc, setDoc, updateDoc, deleteField, FieldPath, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getFirestore, doc, setDoc, getDoc, deleteDoc, updateDoc, deleteField, FieldPath, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 /* ===================== FIREBASE ===================== */
 const firebaseConfig = {
@@ -16,11 +16,16 @@ const fdb = getFirestore(fbApp);
 const STATE_REF = doc(fdb, 'jogorapido', 'state');
 
 /* ===================== CONFIGURAÇÃO ===================== */
-const PINS = {
-  jogador: ['JR-482','JR-917','JR-305','JR-661','JR-128','JR-774','JR-239','JR-590','JR-846','JR-013','JR-708','JR-364','JR-955','JR-472','JR-281','JR-619','JR-837','JR-156','JR-694','JR-421','JR-073','JR-530'],
-  tecnico: ['TEC-X7Q2','TEC-P4W9'],
-  arbitro: ['JUIZ-Q7M4']
-};
+const PINS = { arbitro: ['JUIZ-Q7M4'] };      /* só o árbitro usa PIN; jogador e técnico se cadastram sem senha */
+/* Turma = ano + sala. Cada turma só pode ter UM capitão/professor. */
+const ANOS = [['6F','6º ano'],['7F','7º ano'],['8F','8º ano'],['9F','9º ano'],['1M','1º ano médio'],['2M','2º ano médio'],['3M','3º ano médio']];
+const MODALIDADES = ['Futebol de campo','Futsal (quadra)','Vôlei','Basquete','Handebol','Ping-pong'];
+const anoTxt = v => (ANOS.find(a => a[0] === v) || ['', ''])[1];
+const turmaTxt = x => x && x.ano ? anoTxt(x.ano) + (x.sala ? ' ' + x.sala : '') : '';
+const turmaKey = x => x.ano + '|' + String(x.sala || '').toUpperCase();
+/* "mod" (Campo/Quadra/Os dois) continua existindo porque a escalação usa; ele sai das modalidades marcadas */
+const modDeMods = mods => { const c = mods.includes('Futebol de campo'), q = mods.includes('Futsal (quadra)'); return c && q ? 'Os dois' : c ? 'Campo' : q ? 'Quadra' : 'Nenhuma'; };
+const papelTec = x => !x ? 'Técnico' : x.tipo === 'capitao' ? 'Capitão' : x.tipo === 'professor' ? 'Professor' : 'Técnico';
 const DEVK = 'jr_device_t1', SEENK = 'jr_seen_t1', ATTK = 'jr_att_t1', THEMEK = 'jr_theme_t1';
 const BANNED = ['idiota','burro','imbecil','otario','lixo','merda','bosta','porra','caralho','fdp','puta','viado','arrombado','babaca','cuzao','desgraca','vagabundo','retardado'];
 const LEET = { '0':'o', '1':'i', '3':'e', '4':'a', '5':'s', '7':'t', '@':'a', '$':'s' };
@@ -97,8 +102,13 @@ const IC = {
 };
 const icon = k => IC[k] || '';
 const CAM = SVG('<path d="M4 8h3l1.5-2h7L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/>');
+/* Links abaixo da foto: trocar/remover, ou "não quero foto" */
+const fotoLinks = p => p.semFoto
+  ? '<div class="photo-links"><button type="button" class="link-btn" data-act="foto-quero">Quero colocar foto</button></div>'
+  : `<div class="photo-links"><button type="button" class="link-btn" data-act="foto">${p.photo ? 'Trocar foto' : 'Adicionar foto'}</button><span aria-hidden="true">·</span>${p.photo ? '<button type="button" class="link-btn" data-act="foto-remove">Remover</button>' : '<button type="button" class="link-btn" data-act="foto-sem">Não quero foto</button>'}</div>`;
 /* Foto que também é botão: toque para trocar (aparece uma câmera no canto) */
 function fotoBtn(p, cls = 'xl') {
+  if (p.semFoto) return avatar(p, cls);                      /* quem não quer foto: só a inicial, sem câmera */
   const txt = p.photo ? 'Trocar foto' : 'Adicionar foto';
   return `<button type="button" class="photo-btn" data-act="foto" aria-label="${txt}">${avatar(p, cls)}<span class="cam">${CAM}</span></button>`;
 }
@@ -119,9 +129,9 @@ const dname = p => p.nick || p.name;
 const initial = p => (dname(p) || '?').trim().charAt(0).toUpperCase();
 const pad = n => String(n).padStart(2, '0');
 const fmt = s => { s = Math.floor(s); return pad(Math.floor(s / 60)) + ':' + pad(s % 60); };
-const avatar = (p, cls = '') => p.photo
-  ? `<img class="av ${cls}" src="${esc(p.photo)}" alt="${esc(p.name || '')}">`
-  : `<span class="av ${cls}">${esc(initial(p))}</span>`;
+const avatar = (p, cls = '', ficha = false) => { const at = ficha ? ` data-ficha="${esc(p.id)}"` : ''; return p.photo
+  ? `<img class="av ${cls}" src="${esc(p.photo)}" alt="${esc(p.name || '')}"${at}>`
+  : `<span class="av ${cls}"${at}>${esc(initial(p))}</span>`; };
 const otherTeam = t => t === 'A' ? 'B' : 'A';
 const teamOf = t => (db.teams[t] && db.teams[t].nome) || 'Time ' + t;
 const notaTxt = n => n == null ? '—' : n.toFixed(1);
@@ -168,9 +178,9 @@ function compress(file) {
 
 /* ===================== EDITOR DE FOTO (enquadrar em círculo) ===================== */
 let pendFoto = null, pendTec = null;
-/* O banco guarda tudo em UM documento (limite de 1 MB). Cada foto pode ter ~28 mil caracteres:
-   24 fotos ocupam ~670 KB e ainda sobra espaço para jogos, votos e comentários. */
-const FOTO_MAX_CHARS = 28000;
+/* Cada foto vira um documento próprio no banco (fotos/<id>), então não divide mais o 1 MB do jogo.
+   Limite de 60 mil caracteres por foto (~45 KB): sobra bem dentro dos 1 MB que o Firestore aceita por documento. */
+const FOTO_MAX_CHARS = 60000;
 
 /* Encolhe de metade em metade: sai bem mais nítido do que reduzir tudo de uma vez */
 function reduzirPara(src, maxLado) {
@@ -205,7 +215,7 @@ function afiar(ctx, lado, k) {
 }
 function jpegNitido(cv) {
   let url = '';
-  for (const lado of [320, 288, 256, 224]) {
+  for (const lado of [384, 320, 288, 256, 224]) {
     const c = document.createElement('canvas'); c.width = lado; c.height = lado;
     const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(cv, 0, 0, lado, lado);
     afiar(x, lado, 0.3);
@@ -290,7 +300,7 @@ function defaultDb() {
     comments: [],
     escMod: 'Campo',
     musica: { pausada: false, mudo: false },
-    ic: { teams: [], matches: [], votes: {}, chave: null },
+    ic: { teams: [], matches: [], votes: {}, chave: null, torneios: {}, insc: null, agenda: [] },
     tutorialDone: false
   };
 }
@@ -308,7 +318,7 @@ function normalize(d) {
     };
   });
   const ic = d.ic || {};
-  out.ic = { teams: (ic.teams || []).map(t => ({ ...t, players: t.players || [] })), matches: (ic.matches || []).map(m => ({ ...m, events: m.events || [] })), votes: ic.votes || {}, chave: ic.chave || null };
+  out.ic = { teams: (ic.teams || []).map(t => ({ ...t, players: t.players || [] })), matches: (ic.matches || []).map(m => ({ ...m, events: m.events || [] })), votes: ic.votes || {}, chave: null, torneios: ic.torneios || (ic.chave ? { t0: { id: 't0', nome: 'Interclasse', mod: 'campo', gen: 'misto', chave: ic.chave } } : {}), insc: ic.insc || null, agenda: ic.agenda || [] };
   return out;
 }
 let db = defaultDb();
@@ -343,8 +353,12 @@ const ehObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 function paraBanco(d) {
   garanteOrd(d.players); garanteOrd(d.techs); garanteOrd(d.fans); garanteOrd(d.comments); garanteOrd(d.matches);
   (d.matches || []).forEach(m => garanteOrd(m.events));
-  if (d.ic) { garanteOrd(d.ic.teams); garanteOrd(d.ic.matches); (d.ic.teams || []).forEach(t => garanteOrd(t.players)); (d.ic.matches || []).forEach(m => garanteOrd(m.events)); }
+  if (d.ic) { garanteOrd(d.ic.teams); garanteOrd(d.ic.matches); (d.ic.teams || []).forEach(t => garanteOrd(t.players)); (d.ic.matches || []).forEach(m => garanteOrd(m.events)); garanteOrd(d.ic.agenda); }
   const c = JSON.parse(JSON.stringify(d));
+  /* a imagem não vai no documento principal (fica em fotos/<id>); só uma foto antiga ainda não migrada continua aqui */
+  [...(c.players || []), ...(c.techs || []), ...((c.ic && c.ic.teams) || []), ...((c.ic && c.ic.teams) || []).flatMap(x => x.players || [])].forEach(p => {
+    if (!p.photo || p.fotoV || (FOTOS.get(p.id) || {}).pend) delete p.photo;
+  });
   c.players = mapaPorId(c.players);
   c.techs = mapaPorId(c.techs);
   c.fans = mapaPorId(c.fans);
@@ -353,11 +367,11 @@ function paraBanco(d) {
     return { ...x, likes: { h: mapaTrue(L.h), g: mapaTrue(L.g) } };
   }));
   c.matches = mapaPorId((c.matches || []).map(m => ({ ...m, events: mapaPorId(m.events) })));
-  const ic = c.ic || { teams: [], matches: [], votes: {}, chave: null };
+  const ic = c.ic || { teams: [], matches: [], votes: {}, chave: null, torneios: {}, insc: null, agenda: [] };
   c.ic = {
     teams: mapaPorId((ic.teams || []).map(t => ({ ...t, players: mapaPorId(t.players) }))),
     matches: mapaPorId((ic.matches || []).map(m => ({ ...m, events: mapaPorId(m.events) }))),
-    votes: ic.votes || {}, chave: ic.chave || null
+    votes: ic.votes || {}, chave: null, torneios: ic.torneios || {}, insc: ic.insc || null, agenda: mapaPorId(ic.agenda)
   };
   c.v = SCHEMA;
   return c;
@@ -374,6 +388,7 @@ function deBanco(data) {
   if (d.ic) {
     d.ic.teams = listaOrdenada(d.ic.teams).map(t => ({ ...t, players: listaOrdenada(t.players) }));
     d.ic.matches = listaOrdenada(d.ic.matches).map(m => ({ ...m, events: listaOrdenada(m.events) }));
+    d.ic.agenda = listaOrdenada(d.ic.agenda);
   }
   return d;
 }
@@ -403,7 +418,7 @@ function save() {
   const bytes = new Blob([JSON.stringify(novo)]).size;
   if (bytes > LIMITE_DOC * 0.9 && !avisouTamanho) {
     avisouTamanho = true;
-    toast('Atenção: o banco está quase cheio. Evite novas fotos grandes.', 'bad');
+    toast('Atenção: o banco está quase cheio (jogos, votos e comentários).', 'bad');
   }
   /* banco vazio ou ainda no formato antigo: grava tudo uma vez (migração automática) */
   /* merge: se vários aparelhos criam o documento juntos, os campos de todos se somam em vez de um apagar o outro */
@@ -416,6 +431,98 @@ function save() {
     falhaAoSalvar(err, bytes);
   });
 }
+/* ---------- Fotos: ficam FORA do documento principal ----------
+   Cada foto é um documento próprio (fotos/<id da pessoa>). No documento principal fica só o número da
+   versão (fotoV) e o aviso "sem foto" (semFoto). Assim o banco comporta centenas de fotos, e o documento do
+   jogo continua pequeno. Depois da 1ª vez a foto fica guardada no aparelho (IndexedDB) e não baixa de novo. */
+const FOTOS = new Map();                   /* id -> { v: versão, d: imagem (data URL) ou null, pend: ainda enviando } */
+const fotoRef = id => doc(fdb, 'fotos', id);
+const pessoasDe = d => [...(d.players || []), ...(d.techs || []), ...((d.ic && d.ic.teams) || []), ...((d.ic && d.ic.teams) || []).flatMap(t => t.players || [])];
+const achaPessoa = id => pessoasDe(db).find(p => p.id === id);
+const idb = (() => {
+  let abre = null;
+  const open = () => abre || (abre = new Promise(res => {
+    try {
+      const r = indexedDB.open('jr_fotos', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('f');
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null);
+    } catch (e) { res(null); }
+  }));
+  const run = (modo, fn) => open().then(h => !h ? null : new Promise(res => {
+    try {
+      const tx = h.transaction('f', modo), rq = fn(tx.objectStore('f'));
+      tx.oncomplete = () => res(rq ? rq.result : null); tx.onerror = tx.onabort = () => res(null);
+    } catch (e) { res(null); }
+  }));
+  return { get: id => run('readonly', s => s.get(id)), set: (id, v) => run('readwrite', s => s.put(v, id)), del: id => run('readwrite', s => s.delete(id)) };
+})();
+let fotoRender = 0;
+function fotosRenderiza() {                /* redesenha a tela quando chegam fotos (sem atrapalhar quem digita) */
+  clearTimeout(fotoRender);
+  fotoRender = setTimeout(() => {
+    const digitando = document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+    if (!digitando) route(false);
+  }, 250);
+}
+const fotoBusca = new Set();
+async function carregaFotos(lista) {
+  const fila = lista.filter(x => !fotoBusca.has(x.id + ':' + x.v));
+  fila.forEach(x => fotoBusca.add(x.id + ':' + x.v));
+  const um = async x => {
+    let d = null;
+    const c = await idb.get(x.id);
+    if (c && c.v === x.v && c.d) d = c.d;
+    else {
+      try {
+        const s = await getDoc(fotoRef(x.id));
+        if (s.exists()) { d = s.data().d || null; if (d) idb.set(x.id, { v: x.v, d }); }
+      } catch (e) { fotoBusca.delete(x.id + ':' + x.v); return; }     /* sem rede: tenta de novo no próximo aviso do banco */
+    }
+    FOTOS.set(x.id, { v: x.v, d });
+    const p = achaPessoa(x.id);
+    if (p && p.fotoV === x.v) { p.photo = d; fotosRenderiza(); }
+  };
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(6, fila.length) }, async () => { while (i < fila.length) await um(fila[i++]); }));
+}
+function hidrataFotos() {                  /* coloca a foto de volta em cada pessoa depois de cada aviso do banco */
+  const falta = [];
+  pessoasDe(db).forEach(p => {
+    const c = FOTOS.get(p.id);
+    if (!p.fotoV) { if (c && c.pend) p.photo = c.d; return; }
+    if (c && c.v === p.fotoV) p.photo = c.d; else { p.photo = null; falta.push({ id: p.id, v: p.fotoV }); }
+  });
+  if (falta.length) carregaFotos(falta);
+}
+function falhaFoto(e) {
+  toast(e && e.code === 'permission-denied' ? 'Não salvou a foto: publique as regras novas do Firebase.' : 'Não salvou a foto. Tente de novo.', 'bad');
+}
+function defineFoto(id, d) {               /* 1º envia a imagem; só depois marca a versão no documento do jogo */
+  const v = Date.now();
+  FOTOS.set(id, { v, d, pend: true });
+  const p = achaPessoa(id); if (p) { p.photo = d; delete p.semFoto; }
+  setDoc(fotoRef(id), { d, fv: v }).then(() => {
+    FOTOS.set(id, { v, d }); idb.set(id, { v, d });
+    const q = achaPessoa(id); if (!q) return;
+    q.fotoV = v; delete q.semFoto; save();
+  }).catch(e => { FOTOS.delete(id); falhaFoto(e); });
+}
+function tiraFoto(id) {
+  FOTOS.delete(id); idb.del(id);
+  const p = achaPessoa(id); if (p) { p.photo = null; delete p.fotoV; }
+  deleteDoc(fotoRef(id)).catch(() => {});
+  save();
+}
+function setSemFoto(id, on) {              /* "não quero foto": mostra só a inicial do nome e para de pedir foto */
+  const p = achaPessoa(id); if (!p) return;
+  if (on) { p.semFoto = true; if (p.photo || p.fotoV) return tiraFoto(id); }
+  else delete p.semFoto;
+  save();
+}
+function migraFotos() {                    /* fotos do formato antigo (dentro do documento do jogo) vão para o lugar novo */
+  pessoasDe(db).forEach(p => { if (p.photo && !p.fotoV && !FOTOS.has(p.id)) defineFoto(p.id, p.photo); });
+}
+
 /* Id único: data + sorteio. Só a data repetiria quando dois aparelhos gravam no mesmo milissegundo. */
 const novoId = prefixo => prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function device() {
@@ -755,7 +862,7 @@ function route(irAoTopo = true) {
   if (irAoTopo) window.scrollTo(0, 0);
   clearInterval(cdTimer); cdTimer = null;
   const R = { inicio: renderInicio, jogador: renderJogador, tecnico: renderTecnico,
-              arbitro: renderArbitro, torcida: renderTorcida, interclasse: renderInterclasse };
+              arbitro: () => { renderArbitro(); renderAgArb(); }, torcida: renderTorcida, interclasse: renderInterclasse };
   R[page]();
   if (page === 'torcida') cdTimer = setInterval(renderCountdown, 1000);
   syncLive();
@@ -777,6 +884,7 @@ function renderInicio() {
   });
   $('tutorial').classList.toggle('hidden', db.tutorialDone);
   renderStatusCard();
+  renderHomeExtras();
   if (homeTab === 'quem') renderQuem();
   if (homeTab === 'craques') renderCraques();
   if (homeTab === 'escalacao') renderEscalacao();
@@ -803,7 +911,7 @@ function renderStatusCard() {
       <div class="mc-num">${sc.A}<i>×</i>${sc.B}</div>
       <div class="mc-team">${esc(teamOf('B'))}</div>
     </div>
-    <p class="muted mc-info">${esc(m.info.local)} · ${esc(m.info.tipo)} · ${esc(m.info.mod)}</p>`;
+    <p class="muted mc-info">${esc(m.info.tipo)} · ${esc(m.info.mod)}</p>`;
 }
 function renderQuem() {
   const votaram = new Set();
@@ -851,7 +959,7 @@ function renderCraques() {
   const rows = db.players.map(p => ({ p, s: statsOf(p.id) }));
   const artilharia = rows.filter(r => r.s.gols > 0).sort((a, b) => b.s.gols - a.s.gols).slice(0, 3);
   const garcons = rows.filter(r => r.s.ass > 0).sort((a, b) => b.s.ass - a.s.ass).slice(0, 3);
-  const craques = rows.filter(r => r.s.nota != null).sort((a, b) => b.s.nota - a.s.nota).slice(0, 3);
+  const craques = rows.filter(r => r.s.nota != null && notaVisivel(r.p.id)).sort((a, b) => b.s.nota - a.s.nota).slice(0, 3);
   const mais = rows.filter(r => r.s.votos > 0).sort((a, b) => b.s.votos - a.s.votos).slice(0, 3);
   const gk = goleirosStats();
   const melhor = gk.length ? gk.slice().sort((a, b) => a.media - b.media || a.sof - b.sof)[0] : null;
@@ -908,7 +1016,7 @@ function renderCraques() {
             <td class="c"><b>${r.s.votos}</b></td>
             <td class="c">${notaTxt(r.s.notaTec)}</td>
             <td class="c">${notaTxt(r.s.notaFan)}</td>
-            <td class="c"><b>${notaTxt(r.s.nota)}</b></td>
+            <td class="c"><b>${notaVisivel(r.p.id) ? notaTxt(r.s.nota) : 'privada'}</b></td>
           </tr>`).join('') || '<tr><td colspan="11" class="muted">Nenhum jogador cadastrado.</td></tr>'}
         </tbody>
       </table></div>
@@ -943,8 +1051,11 @@ function tabelaJogos() {
       : '<p class="muted">Nenhum jogo encerrado ainda.</p>'}`;
 }
 /* Cartão da escalação de um time (usado no Início e no perfil do jogador) */
+const MARCAS_CAMPO = '<div class="mid"></div><div class="circle"></div><div class="area"></div><div class="area top"></div>';
+const MARCAS_QUADRA = '<div class="mid"></div><div class="circle"></div><div class="arco top"></div><div class="arco bot"></div>';
 function lineupCard(m, t) {
   const mod = m ? m.info.mod : curMod();
+  const quadra = mod === 'Quadra';
   const coords = slotsOf(formOf(m, t), mod);
   const ids = startersOf(m, t) || [];
   const tec = db.techs.find(x => x.team === t);
@@ -953,8 +1064,8 @@ function lineupCard(m, t) {
     const nota = s.nota;
     const cls = nota != null && nota >= 70 ? 'ok' : 'warn';
     return `<div class="pl" style="left:${c.x}%;top:${c.y}%">
-      ${nota != null ? `<span class="nota ${cls}">${(nota / 10).toFixed(2).replace('.', ',')}</span>` : ''}
-      ${avatar(p, 'dot')}
+      ${nota != null && notaVisivel(p.id) ? `<span class="nota ${cls}">${(nota / 10).toFixed(2).replace('.', ',')}</span>` : ''}
+      ${avatar(p, 'dot', true)}
       <div class="pbd">${badges(s)}</div>
       <div class="pn">${p.shirt} ${esc(dname(p))}</div>
       ${p.nick ? `<div class="pf">${esc(p.name)}</div>` : ''}
@@ -963,12 +1074,13 @@ function lineupCard(m, t) {
   const banco = rosterOf(m, t).map(findP).filter(p => p && !ids.includes(p.id));
   return `<div class="card">
     <div class="lineup-title">
-      ${tec ? avatar(tec, 'md') : '<span class="av md">?</span>'}
+      ${tec ? (tec.tipo === 'capitao' ? `<span class="av-c">${avatar(tec, 'md')}<b class="cap-c" title="Capitão">C</b></span>` : avatar(tec, 'md')) : '<span class="av md">?</span>'}
       <div><h3 style="margin:0">${esc(teamOf(t))} · ${esc(formOf(m, t))}</h3>
-      <small>Técnico: ${esc(tec ? tec.name : 'ainda não cadastrado')}</small></div>
+      <small>${papelTec(tec)}: ${esc(tec ? tec.name : 'ainda não cadastrado')}${tec && tec.ano ? ' · ' + esc(turmaTxt(tec)) : ''}</small></div>
     </div>
-    <div class="pitch-esc">${itens || '<p style="position:absolute;top:45%;width:100%;text-align:center;color:#fff">Escalação ainda não montada</p>'}</div>
-    ${banco.length ? '<h3>Banco</h3>' + banco.map(p => `<div class="lu-row">${avatar(p, 'md')}<div><b>${esc(dname(p))}</b>${p.nick ? `<small class="muted" style="display:block">${esc(p.name)}</small>` : ''}</div><span class="shirt">${p.shirt}</span></div>`).join('') : ''}
+    <div class="pitch-esc ${quadra ? 'quadra' : 'campo'}">${quadra ? MARCAS_QUADRA : MARCAS_CAMPO}${itens || '<p style="position:absolute;top:45%;width:100%;text-align:center;color:#fff">Escalação ainda não montada</p>'}</div>
+    <p class="pitch-cap">${quadra ? 'Time de quadra' : 'Time de campo'}</p>
+    ${banco.length ? `<details class="banco" data-banco="p-${t}" ${icBancoOpen['p-' + t] ? 'open' : ''}><summary>Banco (${banco.length})</summary>` + banco.map(p => `<div class="lu-row">${avatar(p, 'md', true)}${notaVisivel(p.id) && notaDe(p.id).media != null ? `<span class="nb">${nTxt(notaDe(p.id).media)}</span>` : ''}<div><b>${esc(dname(p))}</b>${p.nick ? `<small class="muted" style="display:block">${esc(p.name)}</small>` : ''}</div><span class="shirt">${p.shirt}</span></div>`).join('') + '</details>' : ''}
   </div>`;
 }
 function renderEscalacao() {
@@ -977,11 +1089,10 @@ function renderEscalacao() {
   const info = m ? `
     <div class="card">
       <div class="row between"><h3 style="margin:0">Jogo</h3>${m.status === 'live' ? '<span class="tag-live">AO VIVO</span>' : ''}</div>
-      <p style="margin-top:10px"><b>${esc(m.info.local)}</b></p>
-      <p class="muted">${m.info.date ? new Date(m.info.date).toLocaleString('pt-BR') : 'Horário a definir'} · ${esc(m.info.periodo)} · ${esc(m.info.clima)} · gramado ${esc(m.info.gram)}</p>
+      <p class="muted" style="margin-top:10px">${m.info.date ? new Date(m.info.date).toLocaleString('pt-BR') : 'Pelada: qualquer dia, qualquer hora'}</p>
       <p class="muted">${esc(m.info.tipo)} · ${esc(m.info.mod)} · ${esc(statusTxt(m))} · ${fmt(elapsedCur(m))}</p>
       <p style="font-size:22px;margin:12px 0"><b>${esc(teamOf('A'))} ${sc.A} x ${sc.B} ${esc(teamOf('B'))}</b></p>
-      ${m.info.veredito ? `<div class="veredito ${m.info.veredito.ok ? 'ok' : 'no'}">${esc(m.info.veredito.texto)}${m.info.veredito.r.length ? `<small>${esc(m.info.veredito.r.join(' · '))}</small>` : ''}</div>` : ''}
+      ${favCard(teamOf('A'), (startersOf(m, 'A') || []), teamOf('B'), (startersOf(m, 'B') || []))}
       <h3 style="margin-top:12px">Lances</h3>
       ${listaLances(m)}
     </div>` : `<div class="card"><p class="muted">O árbitro ainda não cadastrou o jogo.</p></div>`;
@@ -1004,6 +1115,10 @@ function listaLances(m) {
 function fillSelects() {
   $('cPos').innerHTML = POS.map(p => `<option>${p}</option>`).join('');
   $('cCamisa').innerHTML = Array.from({ length: 99 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
+  const anos = '<option value="">Escolha…</option><optgroup label="Ensino fundamental">' + ANOS.slice(0, 4).map(a => `<option value="${a[0]}">${a[1]}</option>`).join('')
+    + '</optgroup><optgroup label="Ensino médio">' + ANOS.slice(4).map(a => `<option value="${a[0]}">${a[1]}</option>`).join('') + '</optgroup>';
+  $('cAno').innerHTML = anos; $('tAno').innerHTML = anos;
+  $('cMods').innerHTML = MODALIDADES.map(m => `<label class="check"><input type="checkbox" value="${m}"> ${m}</label>`).join('');
 }
 function renderJogador() {
   const r = me();
@@ -1020,6 +1135,7 @@ function renderJogador() {
 }
 function renderPerfil(rec) {
   const p = findP(rec.id) || rec;
+  if (estadoBanco === 'ok' && icPPGarante(p)) save();
   const s = statsOf(p.id);
   const ach = achievementsOf(p);
   const nTrof = ach.filter(x => x.ok).length;
@@ -1030,12 +1146,12 @@ function renderPerfil(rec) {
     <div class="card">
       <div class="prof-head">
         <div class="prof-photo">${fotoBtn(p)}<span class="shirt-tag">#${p.shirt}</span>
-          <div class="photo-links"><button type="button" class="link-btn" data-act="foto">${p.photo ? 'Trocar foto' : 'Adicionar foto'}</button>${p.photo ? '<span aria-hidden="true">·</span><button type="button" class="link-btn" data-act="foto-remove">Remover</button>' : ''}</div></div>
+          ${fotoLinks(p)}</div>
         <div class="prof-info">
           <h2 style="margin:0">${esc(dname(p))}</h2>
           ${p.nick ? `<p class="muted" style="margin:2px 0">${esc(p.name)}</p>` : ''}
-          <p style="margin:6px 0"><span class="pill">${esc(p.pos)}</span><span class="pill">${esc(p.mod)}</span></p>
-          <p class="muted" style="margin:0">${esc(teamOf(p.team))}</p>
+          <p style="margin:6px 0"><span class="pill">${esc(p.pos)}</span>${(p.mods && p.mods.length ? p.mods : [p.mod]).map(x => `<span class="pill">${esc(x)}</span>`).join('')}</p>
+          <p class="muted" style="margin:0">${esc(teamOf(p.team))}${p.ano ? ' · ' + esc(turmaTxt(p)) : ''}${p.idade ? ' · ' + p.idade + ' anos' : ''}${p.pe ? ' · perna ' + esc(p.pe.toLowerCase()) : ''}</p>
           <div class="trophy-line">${trophyTag(nTrof)}<span class="muted">${nTrof === 1 ? 'troféu' : 'troféus'}</span></div>
         </div>
       </div>
@@ -1043,6 +1159,7 @@ function renderPerfil(rec) {
     <div class="ptabs">
       <button data-ptab="perfil" class="${perfilTab === 'perfil' ? 'on' : ''}">Perfil</button>
       <button data-ptab="conquistas" class="${perfilTab === 'conquistas' ? 'on' : ''}">Conquistas</button>
+      <button data-ptab="jogos" class="${perfilTab === 'jogos' ? 'on' : ''}">Jogos</button>
       <button data-ptab="escalacao" class="${perfilTab === 'escalacao' ? 'on' : ''}">Meu time</button>
     </div>`;
 
@@ -1058,6 +1175,13 @@ function renderPerfil(rec) {
         </div>
         <p class="muted" style="margin-top:12px">Votos: <b>${s.votos}</b> · Nota do técnico: <b>${notaTxt(s.notaTec)}</b> · Nota da torcida: <b>${notaTxt(s.notaFan)}</b> · Nota final: <b>${notaTxt(s.nota)}</b></p>
       </div>
+      <div class="card">
+        <h3>Notas</h3>
+        <p class="muted">Última nota: <b>${nTxt(notaDe(p.id).ultima)}</b> · Média: <b>${nTxt(notaDe(p.id).media)}</b></p>
+        <label class="switch"><input type="checkbox" id="notaPub" ${p.notaPriv ? '' : 'checked'}><span class="sw"></span><span>Minha nota é <b>${p.notaPriv ? 'privada' : 'pública'}</b></span></label>
+        <p class="muted">Pública: quem tocar na sua foto vê sua nota. Privada: só você vê.</p>
+      </div>
+      ${histHtml(p.id, true, 6)}
       <div class="card">
         <h3>Elenco de ${esc(teamOf(p.team))}</h3>
         <div class="picks">${colegas.map(c => `<div class="pick">${avatar(c, 'md')}<span>${esc(dname(c))}<small>#${c.shirt} · ${esc(c.pos)}</small></span></div>`).join('') || '<p class="muted">Você é o primeiro deste time.</p>'}</div>
@@ -1076,20 +1200,115 @@ function renderPerfil(rec) {
           </div>`).join('')}
         </div>
       </div>`;
+  } else if (perfilTab === 'jogos') {
+    corpo = meusJogosHtml(p);
   } else {
     corpo = lineupCard(m, p.team);
   }
   $('jogPerfil').classList.remove('hidden');
   $('jogPerfil').innerHTML = header + corpo;
 }
+/* ---- Notas: pública ou privada, ficha do jogador e favorito do jogo ---- */
+const icBancoOpen = {}, icNotaDraft = {};
+document.addEventListener('input', e => { const t = e.target; if (t && t.classList && t.classList.contains('nota-in')) icNotaDraft[t.dataset.nota] = t.value; });
+const mediaDe = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const nTxt = n => n == null ? '—' : n.toFixed(1).replace('.', ',');
+function notaDe(key) {                       /* key = id do cadastro, ou id do aluno no time */
+  const ic = [];
+  db.ic.matches.forEach(m => { if (m.notas && m.notas[key] != null) ic.push(+m.notas[key]); });
+  const per = achaPessoa(key), pel = per ? statsOf(key).nota : null;      /* pelada: 0 a 100 */
+  if (ic.length) return { media: mediaDe(ic), ultima: ic[ic.length - 1], n: ic.length };
+  if (pel != null) return { media: pel / 10, ultima: pel / 10, n: 0 };
+  return { media: null, ultima: null, n: 0 };
+}
+const notaVisivel = key => { const per = achaPessoa(key); return !(per && per.notaPriv); };
+const notaBadge = key => notaVisivel(key) && notaDe(key).ultima != null ? `<span class="nb" title="Última nota">${nTxt(notaDe(key).ultima)}</span>` : '';
+function favCard(nA, kA, nB, kB) {
+  const med = ks => mediaDe(ks.map(k => notaDe(k).media).filter(v => v != null));
+  const mA = med(kA), mB = med(kB);
+  let corpo;
+  if (mA == null || mB == null) corpo = '<p class="muted">Ainda não há notas dos dois times. O favorito aparece a partir do 2º jogo.</p>';
+  else {
+    const pa = Math.round(mA / (mA + mB) * 100), pb = 100 - pa;
+    const fav = Math.abs(mA - mB) < 0.3 ? 'Jogo equilibrado' : `Favorito pelas notas: <b>${esc(mA > mB ? nA : nB)}</b>`;
+    corpo = `<p>${fav}</p><div class="fav-lin"><span>${esc(nA)}</span><b>${nTxt(mA)}</b><span>${pa}%</span></div><div class="fav-bar"><i style="width:${pa}%"></i></div><div class="fav-lin"><span>${esc(nB)}</span><b>${nTxt(mB)}</b><span>${pb}%</span></div>
+      <p class="muted">Média das notas dos titulares. É só uma dica: quem decide é o jogo.</p>`;
+  }
+  return `<div class="card fav"><h3>Favorito do jogo</h3>${corpo}</div>`;
+}
+function fichaPessoa(key) {
+  const p = achaPessoa(key); if (!p) return;
+  const s = statsOf(p.id);
+  let g = s.gols, a = s.ass, am = s.am, ve = s.ve;
+  db.ic.teams.forEach(t => t.players.forEach(x => { if (x.pid === p.id) db.ic.matches.forEach(m => { const st = icStats(m, x.id); g += st.g; a += st.a; am += st.am; ve += st.ve; }); }));
+  const n = notaDe(p.id), vis = notaVisivel(p.id);
+  const linha = (k, v) => v ? `<div class="row between"><span class="muted">${k}</span><b>${esc(v)}</b></div>` : '';
+  openModal(`<div class="ficha"><div class="row" style="gap:12px">${avatar(p, 'xl')}<div><h3 style="margin:0">${esc(dname(p))}</h3>${p.nick ? `<small class="muted">${esc(p.name)}</small>` : ''}<div><span class="pill">${esc(p.pos)}</span></div></div></div>
+    <div class="counts" style="margin:12px 0"><div class="count"><b>${g}</b><span>Gols</span></div><div class="count"><b>${a}</b><span>Assist.</span></div><div class="count"><b>${am}</b><span>Amarelos</span></div><div class="count"><b>${ve}</b><span>Vermelhos</span></div></div>
+    ${linha('Nota (média)', vis ? nTxt(n.media) : '')}${linha('Última nota', vis ? nTxt(n.ultima) : '')}${vis ? '' : '<p class="muted">🔒 Este jogador deixou a nota privada.</p>'}
+    ${linha('Idade', p.idade ? p.idade + ' anos' : '')}${linha('Camisa', p.shirt ? '#' + p.shirt : '')}${linha('Perna', p.pe)}${linha('Turma', p.ano ? turmaTxt(p) : '')}${linha('Modalidades', (p.mods || []).join(', '))}${linha('Time', teamOf(p.team))}
+    ${histHtml(p.id, vis, 3)}
+    <div class="row" style="margin-top:12px"><button class="btn-ghost" type="button" id="fichaX">Fechar</button></div></div>`);
+  $('fichaX').onclick = () => closeModal();
+}
+document.addEventListener('click', e => {
+  const f = e.target.closest('[data-ficha]');
+  if (f) { e.stopPropagation(); fichaPessoa(f.dataset.ficha); }
+}, true);
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.banco) icBancoOpen[d.dataset.banco] = d.open; }, true);
+document.addEventListener('change', e => {
+  if (e.target && e.target.id === 'notaPub') {
+    const x = me(); const per = x && x.role === 'jogador' ? findP(x.rec.id) : null;
+    if (per) { per.notaPriv = !e.target.checked; save(); toast(per.notaPriv ? 'Sua nota agora é privada.' : 'Sua nota agora é pública.', 'ok'); renderJogador(); }
+  }
+});
+/* ---- Time da turma no Interclasse: o capitão/professor cria, os alunos entram sozinhos ---- */
+const eFutebol = p => (p.mods || []).some(m => m === 'Futebol de campo' || m === 'Futsal (quadra)');
+const icTimeDaTurma = key => db.ic.teams.find(x => x.turmaKey === key);
+/* campo = 11 titulares (com goleiro); quadra = 5 (com goleiro) */
+const icMax = t => !t ? 11 : t.mod === 'quadra' ? 5 : t.mod === 'volei' ? (+t.vsz === 2 ? 2 : 6) : t.mod === 'pingpong' ? 1 : 11;
+const icModTxt = t => {
+  const g = t && t.gen === 'fem' ? ' feminino' : '';
+  if (t && t.mod === 'volei') return 'Vôlei' + g + (+t.vsz === 2 ? ' · dupla (2 titulares)' : ' · 6 titulares');
+  if (t && t.mod === 'pingpong') return 'Ping-pong · individual';
+  return t && t.mod === 'quadra' ? 'Time de quadra' + g + ' · 5 titulares' : 'Time de campo' + g + ' · 11 titulares';
+};
+const icGenOk = (t, p) => t.gen === 'fem' ? p.sexo === 'F' : t.gen === 'masc' ? p.sexo !== 'F' : true;
+const icAceita = (t, p) => !icGenOk(t, p) ? false : t.mod === 'volei' ? (p.mods || []).includes('Vôlei') : t.mod === 'pingpong' ? (p.mods || []).includes('Ping-pong') : t.mod === 'quadra' ? (p.mods || []).includes('Futsal (quadra)') : t.mod === 'campo' ? (p.mods || []).includes('Futebol de campo') : eFutebol(p);
+function icPoeJogador(tm_, p) {
+  if (!icAceita(tm_, p) || tm_.players.some(x => x.pid === p.id) || tm_.players.length >= 25) return;
+  tm_.players.push({ id: novoId('a'), nome: dname(p), num: String(p.shirt || ''), tit: tm_.players.filter(x => x.tit !== false).length < icMax(tm_), pid: p.id });
+}
+/* ping-pong é individual: cada jogador é um "time" de 1 pessoa, sempre misto */
+function icPPGarante(p) {
+  if (!p || !(p.mods || []).includes('Ping-pong')) return false;
+  if (db.ic.teams.some(t => t.mod === 'pingpong' && t.players.some(x => x.pid === p.id))) return false;
+  db.ic.teams.push({ id: novoId('t'), nome: dname(p), turma: turmaTxt(p), mod: 'pingpong', gen: 'misto', tecnico: dname(p), device: p.device, part: 'sempre', players: [{ id: novoId('a'), nome: dname(p), num: '', tit: true, pid: p.id }] });
+  return true;
+}
+function icCriaTimeDaTurma(tec, nomeTime, camisa, mod) {
+  const key = turmaKey(tec);
+  let tt = icTimeDaTurma(key);
+  if (!tt) {
+    tt = { id: novoId('t'), nome: nomeTime || turmaTxt(tec), turma: turmaTxt(tec), turmaKey: key, mod: mod === 'quadra' ? 'quadra' : 'campo', tecnico: tec.name, device: tec.device, usaNum: false, players: [] };
+    db.ic.teams.push(tt);
+    db.players.filter(p => p.ano && turmaKey(p) === key).forEach(p => icPoeJogador(tt, p));
+  }
+  if (tec.tipo === 'capitao' && !tt.players.some(x => x.pid === tec.id)) tt.players.unshift({ id: novoId('a'), nome: tec.name, num: camisa || '', tit: true, pid: tec.id, cap: true });
+  return tt;
+}
 $('formJog').onsubmit = async e => {
   e.preventDefault();
   if (me()) return toast('Este aparelho já tem cadastro.', 'bad');
-  const pin = $('cPin').value.trim().toUpperCase();
-  const erro = validPin(pin, PINS.jogador);
-  if (erro) return toast(erro, 'bad');
   const nome = $('cNome').value.trim();
   if (!nome) return toast('Informe o nome completo.', 'bad');
+  const idade = parseInt($('cIdade').value, 10);
+  if (!(idade >= 5 && idade <= 99)) return toast('Informe a idade (de 5 a 99 anos).', 'bad');
+  const ano = $('cAno').value;
+  if (!ano) return toast('Escolha o seu ano.', 'bad');
+  const sala = $('cSala').value.trim().toUpperCase().slice(0, 3);
+  const mods = [...document.querySelectorAll('#cMods input:checked')].map(i => i.value);
+  if (!mods.length) return toast('Marque pelo menos uma modalidade.', 'bad');
   const temApelido = document.querySelector('input[name=apelidoSN]:checked').value === 'sim';
   const apelido = temApelido ? $('cApelido').value.trim() : '';
   if (temApelido && !apelido) return toast('Digite o apelido ou marque "Não".', 'bad');
@@ -1098,17 +1317,20 @@ $('formJog').onsubmit = async e => {
   if (db.players.some(p => p.team === team && p.shirt === shirt))
     return toast(`A camisa ${shirt} já é de outro jogador do ${teamOf(team)}.`, 'bad');
   if (pendFoto && !$('cAuth').checked) return toast('Marque a autorização para usar a foto.', 'bad');
-  const photo = pendFoto || null;
+  const foto = pendFoto || null, semFoto = $('cSemFoto').checked;
   const novo = {
-    id: novoId('p'), pin, name: nome, nick: apelido,
-    pos: $('cPos').value, mod: $('cMod').value, shirt, team, photo,
+    id: novoId('p'), name: nome, nick: apelido, idade, ano, sala, mods,
+    pos: $('cPos').value, pe: $('cPe').value, sexo: $('cSexo').value, mod: modDeMods(mods), shirt, team, photo: null,
     device: device(), conq: ['Estreante']
   };
+  if (semFoto) novo.semFoto = true;
   db.players.push(novo);
-  if (pin) db.pinsUsed[pin] = novo.device;
+  const ttJ = icTimeDaTurma(turmaKey(novo)); if (ttJ) icPoeJogador(ttJ, novo);
+  icPPGarante(novo);        /* entra no time da turma no Interclasse */
   ['Campo','Quadra'].forEach(mod => { if (membersOf(team, mod).includes(novo.id)) placeAuto(team, novo, mod); });
   save();
-  pendFoto = null;
+  if (foto) defineFoto(novo.id, foto);
+  pendFoto = null; $('cSemFoto').checked = false; $('cSemFoto').onchange();
   toast('Perfil criado! Você ganhou a conquista Estreante.', 'ok');
   renderJogador();
 };
@@ -1116,16 +1338,23 @@ $('formJog').onsubmit = async e => {
 /* ===================== TÉCNICO ===================== */
 function renderTecnico() {
   const r = me();
+  renderCapPanel();
   $('tecAviso').classList.add('hidden');
   $('formTec').classList.add('hidden');
   $('tecBoard').classList.add('hidden');
+  if (r && r.role === 'tecnico' && !r.rec.team) {          /* técnico só do Interclasse: o time dele fica lá */
+    $('tecAviso').classList.remove('hidden');
+    $('tecAviso').innerHTML = `<h2>${esc(papelTec(r.rec))} da ${esc(turmaTxt(r.rec))}</h2><p>O time da sua turma está no Interclasse: lá você coloca a foto dos alunos, define titulares e banco.</p><a class="btn" href="#/interclasse" id="tecIrIc">Abrir o Interclasse</a>`;
+    $('tecIrIc').onclick = () => { icTab = 'times'; };
+    return;
+  }
   if (r && r.role === 'tecnico') { $('tecBoard').classList.remove('hidden'); return drawTecBoard(r.rec.team); }
   if (r) {
     $('tecAviso').classList.remove('hidden');
     $('tecAviso').innerHTML = `<p>Este aparelho já está cadastrado como <b>${ROLE_NAME[r.role]}</b>.</p>`;
     return;
   }
-  $('tTime').innerHTML = ['A','B'].map(t => {
+  $('tTime').innerHTML = '<option value="">Só o Interclasse (time da minha turma)</option>' + ['A','B'].map(t => {
     const ocupado = db.techs.some(x => x.team === t);
     return `<option value="${t}" ${ocupado ? 'disabled' : ''}>${esc(teamOf(t))}${ocupado ? ' (já tem técnico)' : ''}</option>`;
   }).join('');
@@ -1134,28 +1363,36 @@ function renderTecnico() {
 $('formTec').onsubmit = async e => {
   e.preventDefault();
   if (me()) return toast('Este aparelho já tem cadastro.', 'bad');
-  const pin = $('tPin').value.trim().toUpperCase();
-  const erro = validPin(pin, PINS.tecnico);
-  if (erro) return toast(erro, 'bad');
   const team = $('tTime').value;
-  if (db.techs.some(t => t.team === team)) return toast(`${teamOf(team)} já tem técnico.`, 'bad');
+  if (team && db.techs.some(t => t.team === team)) return toast(`${teamOf(team)} já tem técnico.`, 'bad');
   const nome = $('tNome').value.trim();
   if (!nome) return toast('Informe seu nome.', 'bad');
-  const photo = pendTec || null;
-  const d = device();
-  db.techs.push({ id: novoId('t'), pin, name: nome, team, photo, device: d });
-  if (pin) db.pinsUsed[pin] = d;
+  const nomeTime = $('tNomeIc').value.trim();
+  if (nomeTime && temOfensa(nomeTime)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
+  if (nomeTime && db.ic.teams.some(x => x.nome.toLowerCase() === nomeTime.toLowerCase())) return toast('Já existe um time com esse nome.', 'bad');
+  const tipo = document.querySelector('input[name=tTipo]:checked').value;
+  const ano = $('tAno').value;
+  if (!ano) return toast('Escolha o ano da turma.', 'bad');
+  const sala = $('tSala').value.trim().toUpperCase().slice(0, 3);
+  const outro = db.techs.find(x => x.ano && turmaKey(x) === turmaKey({ ano, sala }));
+  if (outro) return toast(`A turma ${turmaTxt({ ano, sala })} já tem ${papelTec(outro).toLowerCase()}: ${outro.name}.`, 'bad');
+  const foto = pendTec || null, d = device();
+  const tec = { id: novoId('t'), name: nome, tipo, ano, sala, team, photo: null, device: d };
+  if ($('tSemFoto').checked) tec.semFoto = true;
+  db.techs.push(tec);
+  icCriaTimeDaTurma(tec, nomeTime, $('tCamisa').value.replace(/\D/g, '').slice(0, 2), $('tModIc').value);
   save();
-  pendTec = null;
-  toast('Técnico cadastrado!', 'ok');
-  renderTecnico();
+  if (foto) defineFoto(tec.id, foto);
+  pendTec = null; $('tSemFoto').checked = false; $('tSemFoto').onchange();
+  toast(`Cadastrado! O time da turma ${turmaTxt(tec)} já está no Interclasse.`, 'ok');
+  if (!team) { icTab = 'times'; location.hash = '#/interclasse'; } else renderTecnico();
 };
 function drawTecBoard(team) {
   const mod = curMod();
   const L = tm(team, mod);
   const tec = db.techs.find(x => x.team === team);
-  $('tTitulo').textContent = `${teamOf(team)} · Técnico: ${tec ? tec.name : ''}`;
-  $('tFotoBox').innerHTML = tec ? fotoBtn(tec, 'lg') + `<div class="photo-links"><button type="button" class="link-btn" data-act="foto">${tec.photo ? 'Trocar foto' : 'Adicionar foto'}</button>${tec.photo ? '<span aria-hidden="true">·</span><button type="button" class="link-btn" data-act="foto-remove">Remover</button>' : ''}</div>` : '';
+  $('tTitulo').textContent = `${teamOf(team)} · ${papelTec(tec)}: ${tec ? tec.name : ''}${tec && tec.ano ? ' (' + turmaTxt(tec) + ')' : ''}`;
+  $('tFotoBox').innerHTML = tec ? fotoBtn(tec, 'lg') + fotoLinks(tec) : '';
   $('tNomeTime').value = db.teams[team].nome || '';
   $('tMod').value = mod;
   $('tFormation').innerHTML = Object.keys(FORM[mod]).map(f => `<option ${f === L.formation ? 'selected' : ''}>${f}</option>`).join('');
@@ -1176,7 +1413,8 @@ function drawPitch(team, mod) {
   const L = tm(team, mod);
   const coords = slotsOf(L.formation, mod);
   const pitch = $('tPitch');
-  pitch.innerHTML = '<div class="mid"></div><div class="area"></div><div class="circle"></div>';
+  pitch.className = 'pitch ' + (mod === 'Quadra' ? 'quadra' : 'campo');
+  pitch.innerHTML = mod === 'Quadra' ? MARCAS_QUADRA : MARCAS_CAMPO;
   coords.forEach((s, i) => {
     const p = findP(L.slots[i]);
     const b = document.createElement('button');
@@ -1207,7 +1445,7 @@ function drawRatings(team) {
       ${avatar(p, 'md')}
       <span style="width:100px;font-weight:700">${esc(dname(p))}</span>
       <input type="range" min="0" max="100" value="${v}" data-rate="${p.id}" style="flex:1">
-      <b style="width:36px;text-align:right">${v}</b></div>`;
+      <b style="width:36px;text-align:right">${v}</b><button type="button" class="btn-ghost qbtn" data-quest="${p.id}" data-qpel="${team}">Questionário</button></div>`;
   }).join('') || '<p class="muted">Sem jogadores nesta partida.</p>';
 }
 /* Ao tocar numa vaga, mostra primeiro os jogadores que jogam naquela posição */
@@ -1319,9 +1557,9 @@ $('formRef').onsubmit = e => {
 };
 function readPre() {
   return {
-    local: $('pLocal').value.trim(), date: $('pDate').value,
-    clima: $('pClima').value, gram: $('pGram').value, periodo: $('pPeriodo').value,
-    ilum: $('pIlum').checked, mod: $('pMod').value, tipo: $('pTipo').value,
+    local: '', date: $('pDate').value,
+    clima: '', gram: '', periodo: '',
+    ilum: false, mod: $('pMod').value, tipo: $('pTipo').value,
     tempo: Math.min(60, Math.max(5, +$('pTempo').value || 20)),
     nextDate: $('pProx').value
   };
@@ -1344,12 +1582,7 @@ function drawVeredito() {
 function fillPre() {
   const m = cur() || lastMatch();
   if (m && cur()) {
-    $('pLocal').value = m.info.local;
     $('pDate').value = m.info.date;
-    $('pClima').value = m.info.clima;
-    $('pGram').value = m.info.gram;
-    $('pPeriodo').value = m.info.periodo;
-    $('pIlum').checked = !!m.info.ilum;
     $('pMod').value = m.info.mod;
     $('pTipo').value = m.info.tipo;
     $('pTempo').value = m.info.tempo;
@@ -1357,12 +1590,10 @@ function fillPre() {
   } else {
     $('pMod').value = curMod();
   }
-  drawVeredito();
 }
 $('btnSalvarPre').onclick = () => {
   const info = readPre();
-  if (!info.local) return toast('Informe o local.', 'bad');
-  info.veredito = veredito(info);
+  info.veredito = null;
   db.escMod = info.mod;
   let m = cur();
   if (!m) {
@@ -1697,7 +1928,7 @@ function resumo(m) {
   const linhas = (m.events || []).map(e => `${e.min}' ${sym[e.tipo]} · ${nameOf(e.jog)}${e.ass ? ' (assist. ' + nameOf(e.ass) + ')' : ''}`);
   const s = scoreOf(m);
   const data = m.info.date ? new Date(m.info.date).toLocaleString('pt-BR') : '-';
-  return `*JR — Súmula*\n${m.info.local} | ${m.info.tipo}\n${data}\n${teamOf('A')} ${s.A} x ${s.B} ${teamOf('B')}\n\n` +
+  return `*JR — Súmula*\n${m.info.tipo}\n${data}\n${teamOf('A')} ${s.A} x ${s.B} ${teamOf('B')}\n\n` +
     `${linhas.join('\n') || 'Sem lances'}\n${m.notes ? '\n' + m.notes : ''}${m.link ? '\n' + m.link : ''}\n\n@jogorapido`;
 }
 
@@ -1943,8 +2174,8 @@ function setupGerais() {
     openModal(`
       <h3>Como usar</h3>
       <ol>
-        <li><b>Jogador:</b> cadastre-se com o PIN JR- uma vez, escolha o time e a modalidade.</li>
-        <li><b>Técnico:</b> cadastre-se com o PIN TEC-, escolha o time e monte a escalação.</li>
+        <li><b>Jogador:</b> cadastre-se (sem senha) com nome, idade, ano e as modalidades que você joga.</li>
+        <li><b>Técnico:</b> capitão ou professor da turma (só um por turma). Escolha o time e monte a escalação.</li>
         <li><b>Árbitro:</b> salve o pré-jogo, inicie o jogo e lance gols (+) e cartões.</li>
         <li><b>Torcida:</b> vote antes do jogo e de novo depois dele.</li>
       </ol>
@@ -1961,6 +2192,8 @@ function setupGerais() {
     $('boxApelido').classList.toggle('hidden', document.querySelector('input[name=apelidoSN]:checked').value !== 'sim'));
   $('jogPerfil').onclick = e => {
     if (e.target.closest('[data-act=foto-remove]')) return removerFoto();
+    if (e.target.closest('[data-act=foto-sem]')) return semFotoMeu(true);
+    if (e.target.closest('[data-act=foto-quero]')) { semFotoMeu(false); return $('fotoEdit').click(); }
     if (e.target.closest('[data-act=foto]')) return $('fotoEdit').click();
     const b = e.target.closest('[data-ptab]'); if (!b) return;
     perfilTab = b.dataset.ptab;
@@ -1968,7 +2201,7 @@ function setupGerais() {
   };
 }
 
-let removerFoto = () => {};
+let removerFoto = () => {}, semFotoMeu = () => {};
 function setupFotos() {
   $('cFoto').onchange = async () => {
     const f = $('cFoto').files[0]; if (!f) return;
@@ -1992,16 +2225,29 @@ function setupFotos() {
     const r = await photoEditor(f); $('fotoEdit').value = '';
     const rec = meuRegistro();
     if (!r || !rec) return;
-    rec.photo = r; save(); toast('Foto atualizada!', 'ok');
+    defineFoto(rec.id, r); toast('Foto atualizada!', 'ok');
+  };
+  semFotoMeu = on => { const rec = meuRegistro(); if (rec) setSemFoto(rec.id, on); };
+  $('cSemFoto').onchange = () => {
+    const on = $('cSemFoto').checked;
+    $('cFoto').disabled = on; $('cAuth').disabled = on;
+    if (on) { pendFoto = null; $('cFoto').value = ''; $('cFotoPrev').innerHTML = ''; $('cAuth').checked = false; }
+  };
+  $('tSemFoto').onchange = () => {
+    const on = $('tSemFoto').checked;
+    $('tFoto').disabled = on;
+    if (on) { pendTec = null; $('tFoto').value = ''; $('tFotoPrev').innerHTML = ''; }
   };
   removerFoto = () => {
     const rec = meuRegistro();
     if (!rec || !rec.photo) return;
     if (!confirm('Remover a sua foto?')) return;
-    rec.photo = null; save(); toast('Foto removida.', 'ok');
+    tiraFoto(rec.id); toast('Foto removida.', 'ok');
   };
   $('tFotoBox').onclick = e => {
     if (e.target.closest('[data-act=foto-remove]')) return removerFoto();
+    if (e.target.closest('[data-act=foto-sem]')) return semFotoMeu(true);
+    if (e.target.closest('[data-act=foto-quero]')) { semFotoMeu(false); return $('fotoEdit').click(); }
     if (e.target.closest('[data-act=foto]')) $('fotoEdit').click();
   };
 }
@@ -2113,6 +2359,7 @@ onSnapshot(STATE_REF, snap => {
   clearTimeout(veilTimer); $('loadingVeil').classList.add('hidden');
   remoto = snap.exists() ? snap.data() : null;
   db = normalize(deBanco(remoto));
+  hidrataFotos(); if (remoto) migraFotos();
   const digitando = document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
   if (!digitando) route(false);
   notifyCheck();
@@ -2133,7 +2380,13 @@ const icDur = m => ((m && m.dur) || 20) * 60000;                    /* duração
 const icLimite = m => icDur(m) * (m && m.half === 2 ? 2 : 1);
 const icElapsedRaw = m => !m ? 0 : Math.max(0, (m.base || 0) + (m.status === 'live' && m.t0 ? Date.now() - m.t0 : 0));
 const icElapsed = m => !m ? 0 : Math.min(icElapsedRaw(m), icLimite(m));
-const icAv = p => p.photo ? `<img class="av sm" src="${esc(p.photo)}" alt="">` : `<span class="av sm">${esc((p.nome || '?').trim().charAt(0).toUpperCase())}</span>`;
+const icBase = p => (p.pid && achaPessoa(p.pid)) || p;          /* aluno vindo do cadastro: foto e "sem foto" ficam no cadastro dele */
+const icAv = (p, ficha = false) => {
+  const foto = icBase(p).photo;
+  const at = ficha && p.pid && achaPessoa(p.pid) ? ` data-ficha="${esc(p.pid)}"` : '';
+  const av = foto ? `<img class="av sm" src="${esc(foto)}" alt=""${at}>` : `<span class="av sm"${at}>${esc((p.nome || '?').trim().charAt(0).toUpperCase())}</span>`;
+  return p.cap ? `<span class="av-c">${av}<b class="cap-c" title="Capitão">C</b></span>` : av;
+};
 const icEmJogo = m => m && (m.status === 'live' || m.status === 'paused' || m.status === 'intervalo');
 function icStats(m, pid) {
   const s = { g: 0, a: 0, am: 0, ve: 0 };
@@ -2165,27 +2418,112 @@ function icVencedor(node) {
   if (a > b) return node.a; if (b > a) return node.b;
   return m.pen === node.a || m.pen === node.b ? m.pen : null;
 }
-/* monta o chaveamento (eliminatória simples; quem sobra no 1º turno passa direto) */
-function icChave() {
-  const seeds = db.ic.chave && db.ic.chave.seeds; if (!seeds || seeds.length < 2) return null;
-  let size = 2; while (size < seeds.length) size *= 2;
-  const s = seeds.concat(Array(size - seeds.length).fill(null));
-  const rounds = [], byId = {};
-  for (let r = 0, n = size / 2; n >= 1; r++, n /= 2) {
-    const row = [];
-    for (let i = 0; i < n; i++) {
-      const id = 'r' + r + 'm' + i; const node = { id, r, i };
-      if (r === 0) { node.a = s[i]; node.b = s[size - 1 - i]; node.bye = !(node.a && node.b); }
-      else { node.a = icVencedor(rounds[r - 1][2 * i]); node.b = icVencedor(rounds[r - 1][2 * i + 1]); node.bye = false; }
-      node.m = icMatch(id);
-      if (node.m && node.a && node.b && (node.m.a !== node.a || node.m.b !== node.b)) { node.m.a = node.a; node.m.b = node.b; }
-      row.push(node); byId[id] = node;
-    }
-    rounds.push(row);
+/* monta o torneio. Formatos: mata-mata (com 3º lugar), pontos corridos, grupos + mata-mata e personalizado */
+const MODNOME = { campo: 'Futebol de campo', quadra: 'Futsal', volei: 'Vôlei', pingpong: 'Ping-pong' };
+const GENNOME = { masc: 'Masculino', fem: 'Feminino', misto: 'Misto' };
+const icTorList = () => Object.values(db.ic.torneios || {});
+const icTor = id => (db.ic.torneios || {})[id];
+const icPref = tid => tid === 't0' ? '' : tid + '_';
+const icLocal = id => String(id).includes('_') ? String(id).split('_').slice(1).join('_') : String(id);
+let icTid = null, icNovo = false, icNovoMod = 'campo', icNovoGen = 'masc', icNovoNome = '';
+function icTidAtual() { if (!icTor(icTid)) { const l = icTorList(); icTid = l.length ? l[0].id : null; } return icTid; }
+const icTorRot = t => t.nome || (MODNOME[t.mod] + ' ' + GENNOME[t.gen]);
+/* o time entra no torneio? mesma modalidade; feminino só time feminino; masculino não leva time feminino */
+const icTimeEntra = (t, tor) => t.mod === tor.mod && (tor.gen === 'misto' || (tor.gen === 'fem' ? t.gen === 'fem' : t.gen !== 'fem'));
+function icTidDoNo(id) { const l = icTorList().find(x => x.id !== 't0' && String(id).startsWith(x.id + '_')); return l ? l.id : (icTor('t0') ? 't0' : null); }
+function icChaveSel() { const tid = icSel ? icTidDoNo(icSel) : null; if (tid) icTid = tid; return icChave(tid || undefined); }
+const ICFMT = { mata: 'Mata-mata', pontos: 'Pontos corridos', grupos: 'Grupos + mata-mata', custom: 'Personalizado' };
+const icEhLiga = node => !/^(r\d|ter$|fin$|s\d$)/.test(icLocal(node.id));
+function icPerdedor(node) {
+  if (!node || node.bye) return null;
+  const m = node.m; if (!m || m.status !== 'fim') return null;
+  const w = icVencedor(node); return w ? (w === node.a ? node.b : node.a) : null;
+}
+function icRodadas(ids, pref) {                 /* todos contra todos (método do círculo) */
+  const t = ids.slice(); if (t.length % 2) t.push(null);
+  const n = t.length, rodadas = [];
+  for (let r = 0; r < n - 1; r++) {
+    const jogos = [];
+    for (let i = 0; i < n / 2; i++) { const a = t[i], b = t[n - 1 - i]; if (a && b) jogos.push({ id: pref + 'r' + r + 'm' + i, a, b }); }
+    rodadas.push(jogos);
+    t.splice(1, 0, t.pop());
   }
-  const nomes = n => n === 1 ? 'Final' : n === 2 ? 'Semifinal' : n === 4 ? 'Quartas de final' : null;
-  rounds.forEach((row, r) => { row.nome = nomes(row.length) || ('Rodada ' + (r + 1)); });
-  return { rounds, byId, campeao: icVencedor(rounds[rounds.length - 1][0]) };
+  return rodadas;
+}
+function icTabela(nodes, ids) {
+  const L = {}; ids.forEach(id => { L[id] = { id, j: 0, v: 0, e: 0, d: 0, gp: 0, gc: 0, sg: 0, pts: 0 }; });
+  nodes.forEach(n => {
+    const m = n.m; if (!m || m.status !== 'fim' || !L[n.a] || !L[n.b]) return;
+    const [a, b] = icScore(m, n), A = L[n.a], B = L[n.b];
+    A.j++; B.j++; A.gp += a; A.gc += b; B.gp += b; B.gc += a;
+    if (a > b) { A.v++; A.pts += 3; B.d++; } else if (b > a) { B.v++; B.pts += 3; A.d++; } else { A.e++; B.e++; A.pts++; B.pts++; }
+  });
+  return Object.values(L).map(x => ({ ...x, sg: x.gp - x.gc })).sort((x, y) => y.pts - x.pts || y.sg - x.sg || y.gp - x.gp || icNome(x.id).localeCompare(icNome(y.id)));
+}
+function icChave(tid) {
+  tid = tid || icTidAtual(); const tor = icTor(tid), c0 = tor && tor.chave, pref = icPref(tid);
+  if (!c0 || !c0.seeds || c0.seeds.length < 2) return null;
+  const fmt = c0.formato || 'mata', seeds = c0.seeds;
+  const secoes = [], byId = {}, tabelas = [];
+  const add = (nome, nodes) => { if (!nodes.length) return; secoes.push({ nome, nodes }); nodes.forEach(n => { byId[n.id] = n; }); };
+  const no = (id, a, b) => {
+    id = pref + id; const n = { id, a: a || null, b: b || null, bye: false, m: icMatch(id), tor };
+    if (n.m && n.a && n.b && (n.m.a !== n.a || n.m.b !== n.b)) { n.m.a = n.a; n.m.b = n.b; }
+    return n;
+  };
+  const todosFim = nodes => nodes.length > 0 && nodes.every(n => n.m && n.m.status === 'fim');
+  let campeao = null, rounds = null;
+  const liga = (ids, pref, rotulo) => {
+    const nodes = [];
+    icRodadas(ids, pref).forEach((r, i) => { const ns = r.map(x => no(x.id, x.a, x.b)); nodes.push(...ns); add((rotulo ? rotulo + ' · ' : '') + 'Rodada ' + (i + 1), ns); });
+    return nodes;
+  };
+  if (fmt === 'pontos' || (fmt === 'grupos' && seeds.length < 4)) {
+    const nodes = liga(seeds, 'p', '');
+    const rows = icTabela(nodes, seeds); tabelas.push({ nome: 'Classificação', rows });
+    if (todosFim(nodes)) campeao = rows[0].id;
+  } else if (fmt === 'custom') {
+    const nodes = (c0.custom || []).map(x => no(x.id, x.a, x.b));
+    add('Jogos do torneio', nodes);
+    tabelas.push({ nome: 'Classificação', rows: icTabela(nodes, seeds) });
+  } else if (fmt === 'grupos') {
+    const gA = seeds.filter((x, i) => i % 2 === 0), gB = seeds.filter((x, i) => i % 2 === 1);
+    const nA = liga(gA, 'ga', 'Grupo A'), nB = liga(gB, 'gb', 'Grupo B');
+    const rA = icTabela(nA, gA), rB = icTabela(nB, gB);
+    tabelas.push({ nome: 'Grupo A', rows: rA, passam: 2 }, { nome: 'Grupo B', rows: rB, passam: 2 });
+    const pronto = todosFim(nA) && todosFim(nB);
+    const s0 = no('s0', pronto ? rA[0].id : null, pronto ? rB[1].id : null), s1 = no('s1', pronto ? rB[0].id : null, pronto ? rA[1].id : null);
+    add('Semifinais', [s0, s1]);
+    if (c0.terceiro !== false) add('Disputa de 3º lugar', [no('ter', icPerdedor(s0), icPerdedor(s1))]);
+    const fin = no('fin', icVencedor(s0), icVencedor(s1));
+    add('Final', [fin]); campeao = icVencedor(fin);
+  } else {
+    let size = 2; while (size < seeds.length) size *= 2;
+    const sd = seeds.concat(Array(size - seeds.length).fill(null));
+    rounds = [];
+    for (let r = 0, n = size / 2; n >= 1; r++, n /= 2) {
+      const row = [];
+      for (let i = 0; i < n; i++) {
+        const id = 'r' + r + 'm' + i;
+        const node = r === 0 ? no(id, sd[i], sd[size - 1 - i]) : no(id, icVencedor(rounds[r - 1][2 * i]), icVencedor(rounds[r - 1][2 * i + 1]));
+        if (r === 0) node.bye = !(node.a && node.b);
+        row.push(node);
+      }
+      rounds.push(row);
+    }
+    const nomes = n => n === 1 ? 'Final' : n === 2 ? 'Semifinal' : n === 4 ? 'Quartas de final' : null;
+    rounds.forEach((row, r) => { row.nome = nomes(row.length) || ('Rodada ' + (r + 1)); });
+    rounds.forEach(row => add(row.nome, row));
+    if (c0.terceiro !== false && rounds.length >= 2 && rounds[rounds.length - 2].length === 2) {
+      const sm = rounds[rounds.length - 2];
+      add('Disputa de 3º lugar', [no('ter', icPerdedor(sm[0]), icPerdedor(sm[1]))]);
+    }
+    campeao = icVencedor(rounds[rounds.length - 1][0]);
+  }
+  /* "Final" fica por último, depois do 3º lugar */
+  const iF = secoes.findIndex(x => x.nome === 'Final'), iT = secoes.findIndex(x => x.nome === 'Disputa de 3º lugar');
+  if (iF >= 0 && iT > iF) { const [t3] = secoes.splice(iT, 1); secoes.splice(iF, 0, t3); }
+  return { tid, tor, formato: fmt, secoes, rounds, byId, campeao, tabelas };
 }
 /* suspensão: cartão com minutos (tempo de jogo); 0 minutos = fora do resto do jogo */
 function icSuspensao(m, pid) {
@@ -2207,7 +2545,7 @@ function icGarante(node) {
 function icEventoTxt(e, m) {
   const t = icNome(e.team);
   const p = nm => { const tt = icTeam(e.team); const j = tt && tt.players.find(x => x.id === nm); return j ? j.nome : '?'; };
-  if (e.type === 'gol') return (e.anulado ? '<s>' : '') + `Gol de <b>${esc(p(e.player))}</b> (${esc(t)})` + (e.assist ? ` · assistência de ${esc(p(e.assist))}` : '') + (e.anulado ? '</s> <span class="muted">(anulado)</span>' : '');
+  if (e.type === 'gol') return (e.anulado ? '<s>' : '') + `${['volei', 'pingpong'].includes((icTeam(e.team) || {}).mod) ? 'Ponto' : 'Gol'} de <b>${esc(p(e.player))}</b> (${esc(t)})` + (e.assist ? ` · assistência de ${esc(p(e.assist))}` : '') + (e.anulado ? '</s> <span class="muted">(anulado)</span>' : '');
   const cor = e.type === 'am' ? 'Cartão amarelo' : 'Cartão vermelho';
   const suspTxt = e.mins ? ` — fora por ${e.mins} min` : ' — fora do jogo';
   return `${cor}: <b>${esc(p(e.player))}</b> (${esc(t)})${suspTxt}`;
@@ -2216,25 +2554,25 @@ function icEventoTxt(e, m) {
 function renderInterclasse() {
   clearInterval(icTimer); icTimer = null;
   const root = $('icRoot'), j = icJuiz();
-  const tabs = [['chave', 'Chaveamento'], ['jogo', 'Jogo'], ['times', 'Times'], ['rank', 'Destaques']];
+  const tabs = [['chave', 'Torneio'], ['jogo', 'Jogo'], ['tabela', 'Tabela'], ['agenda', 'Agenda'], ['times', 'Times'], ['rank', 'Destaques']];
   root.innerHTML = `<div class="row between wrap"><h2 style="margin:0">Interclasse</h2>
     <button class="${j ? 'btn-small' : 'btn-ghost'}" data-ica="juiz">${j ? 'Modo juiz: ligado' : 'Sou o juiz'}</button></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-ictab="${k}" class="${icTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="icBody" class="stack"></div>`;
   const body = $('icBody');
-  ({ chave: icViewChave, jogo: icViewJogo, times: icViewTimes, rank: icViewRank })[icTab](body);
+  ({ chave: icViewChave, jogo: icViewJogo, tabela: icViewTabela, agenda: icViewAgenda, times: icViewTimes, rank: icViewRank })[icTab](body);
   root.onclick = icClick;
   $('icFoto').onchange = async () => {
     const f = $('icFoto').files[0]; $('icFoto').value = ''; if (!f || !icFotoAlvo) return;
     const r = await photoEditor(f); if (!r) return;
     const t = icTeam(icFotoAlvo.t), p = t && t.players.find(x => x.id === icFotoAlvo.p);
-    if (p && icPodeEditar(t)) { p.photo = r; save(); toast('Foto atualizada!', 'ok'); }
+    if (p && icPodeEditar(t)) { defineFoto(icBase(p).id, r); toast('Foto atualizada!', 'ok'); }
   };
   if (icTab === 'jogo' && icSel) { icSig = icAssinatura(); icTimer = setInterval(icTick, 1000); }
 }
 function icAssinatura() {
   const m = icMatch(icSel); if (!m) return '';
-  const ch = icChave(); const node = ch && ch.byId[icSel]; if (!node) return '';
+  const ch = icChaveSel(); const node = ch && ch.byId[icSel]; if (!node) return '';
   return [m.status, m.events.length, ...[node.a, node.b].flatMap(id => ((icTeam(id) || {}).players || []).map(p => { const s = icSuspensao(m, p.id); return s ? (s.fora ? 'F' : 'S') : '-'; }))].join('');
 }
 const icApitou = {};
@@ -2245,7 +2583,7 @@ function icAutoFim() {
   db.ic.matches.forEach(m => {
     if (m.status !== 'live' || icElapsedRaw(m) < icLimite(m)) return;
     m.base = icLimite(m); m.t0 = null;
-    if ((m.half || 1) === 1) { m.status = 'intervalo'; toast('Apito! Fim do 1º tempo.'); } else { m.status = 'fim'; toast('Apito final! Jogo encerrado.'); }
+    if ((m.half || 1) === 1) { m.status = 'intervalo'; toast('Apito! Fim do 1º tempo.'); } else { m.status = 'fim'; m.fimAt = m.fimAt || Date.now(); toast('Apito final! Jogo encerrado.'); }
     const k = m.id + ':' + (m.half || 1); if (!icApitou[k]) { icApitou[k] = 1; icApito(); }
     mudou = true;
   });
@@ -2263,32 +2601,32 @@ function icTick() {
     if (!icApitou[k]) { icApitou[k] = 1; icApito(); }
   }
   icAutoFim();
-  if (icAssinatura() !== icSig && !$('modal').open) renderInterclasse();
+  if (icAssinatura() !== icSig && !$('modal').open && !(document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('nota-in'))) renderInterclasse();
 }
 
 /* ---- Chaveamento ---- */
 function icCardJogo(node) {
   const [a, b] = icScore(node.m, node);
-  const st = node.bye ? 'Passa direto' : !node.m || node.m.status === 'agendado' ? ('Agendado' + (node.m && node.m.hora ? ' · ' + esc(node.m.hora) : '')) : node.m.status === 'live' ? 'Ao vivo' : node.m.status === 'paused' ? 'Pausado' : node.m.status === 'intervalo' ? 'Intervalo' : 'Encerrado';
+  const st = node.bye ? 'Passa direto' : !node.m || node.m.status === 'agendado' ? ('Agendado' + (node.m ? icQuando(node.m) : '')) : node.m.status === 'live' ? 'Ao vivo' : node.m.status === 'paused' ? 'Pausado' : node.m.status === 'intervalo' ? 'Intervalo' : 'Encerrado';
   const w = icVencedor(node);
   const lado = (id, g) => `<div class="row between"><span ${w && w === id ? 'class="neon"' : ''}>${esc(id ? icNome(id) : 'A definir')}</span><b>${node.bye || !node.m ? '' : g}</b></div>`;
   const abrir = node.a && node.b && !node.bye;
-  return `<div class="card ic-match"><div class="row between"><span class="muted">${st}</span>${abrir ? `<button class="btn-ghost" data-ica="abrir" data-id="${node.id}">Abrir</button>` : ''}</div>${lado(node.a, a)}${lado(node.b, b)}</div>`;
+  const tn = node.tor && icTorList().length > 1 ? ' · ' + esc(icTorRot(node.tor)) : '';
+  return `<div class="card ic-match"><div class="row between"><span class="muted">${st}${tn}</span>${abrir ? `<button class="btn-ghost" data-ica="abrir" data-id="${node.id}">Abrir</button>` : ''}</div>${lado(node.a, a)}${lado(node.b, b)}</div>`;
 }
 function icViewChave(el) {
-  const ch = icChave(), j = icJuiz(), n = db.ic.teams.length;
-  let h = '';
-  if (!ch) {
-    h = `<div class="card"><h3>Chaveamento</h3><p class="muted">O chaveamento é montado automaticamente com os times cadastrados (${n} até agora). ${n < 2 ? 'Cadastre pelo menos 2 times na aba Times.' : ''}</p>
-      ${j && n >= 2 ? '<button class="btn" data-ica="gerar">Gerar chaveamento (sorteio)</button>' : (n >= 2 ? '<p class="muted">Peça ao juiz para gerar o chaveamento.</p>' : '')}</div>`;
-  } else {
-    if (ch.campeao) h += `<div class="card"><h3>Campeão</h3><p class="neon" style="font-size:22px;margin:0"><b>${esc(icNome(ch.campeao))}</b></p></div>`;
-    ch.rounds.forEach(row => { h += `<div class="card"><h3>${esc(row.nome)}</h3><div class="stack">${row.map(icCardJogo).join('')}</div></div>`; });
-    if (j) h += '<button class="btn-danger" data-ica="gerar">Refazer sorteio (apaga os jogos)</button>';
+  const ch = icNovo ? null : icChave(), j = icJuiz();
+  if (!ch) return icPainelTorneio(el);
+  let h = icChips() + `<div class="card"><div class="row between"><h3 style="margin:0">${esc(icTorRot(ch.tor))}</h3><span class="muted">${esc(ICFMT[ch.formato])} · ${ch.tor.chave.seeds.length} times</span></div></div>`;
+  if (ch.campeao) h += `<div class="card"><h3>Campeão</h3><p class="neon" style="font-size:22px;margin:0"><b>${esc(icNome(ch.campeao))}</b></p></div>`;
+  ch.secoes.forEach(sc => { h += `<div class="card"><h3>${esc(sc.nome)}</h3><div class="stack">${sc.nodes.map(icCardJogo).join('')}</div></div>`; });
+  if (ch.formato === 'custom' && j) {
+    const op = ch.tor.chave.seeds.map(id => `<option value="${id}">${esc(icNome(id))}</option>`).join('');
+    h += `<div class="card"><h3>Adicionar jogo</h3><div class="row wrap"><select id="icCA" style="flex:1">${op}</select><b>x</b><select id="icCB" style="flex:1">${op}</select></div><button class="btn-small" data-ica="addJogo" style="margin-top:10px">Adicionar jogo</button></div>`;
   }
+  if (j) h += '<button class="btn-danger" data-ica="refazer">Refazer o torneio (apaga os jogos)</button>';
   el.innerHTML = h;
 }
-
 /* ---- Jogo ---- */
 /* time sem número na camisa: mostra nome + série (turma) */
 const icRot = (p, t) => t && t.usaNum === false ? `${esc(p.nome)}${t.turma ? ' <small>(' + esc(t.turma) + ')</small>' : ''}` : `${p.num ? '#' + esc(p.num) + ' ' : ''}${esc(p.nome)}`;
@@ -2331,7 +2669,7 @@ function icCartaoJog(p, t, m, j) {
   const st = icStats(m, p.id), s = icSuspensao(m, p.id);
   const bd = (st.g ? `<span class="bd">${IC.gol}${st.g}</span>` : '') + (st.a ? `<span class="bd">${IC.ass}${st.a}</span>` : '') + (st.am ? `<span class="bd">${IC.am}${st.am}</span>` : '') + (st.ve ? `<span class="bd">${IC.ve}${st.ve}</span>` : '');
   const btn = (act, ic, extra) => `<button class="ic-b" data-ica="${act}" data-t="${t.id}" data-p="${p.id}" ${extra || ''} aria-label="${act}">${ic}</button>`;
-  return `<div class="ic-pl${s ? ' susp' : ''}"><div class="row">${icAv(p)}<div class="ic-nm"><b>${icRot(p, t)}</b>
+  return `<div class="ic-pl${s ? ' susp' : ''}"><div class="row">${icAv(p, true)}<div class="ic-nm"><b>${icRot(p, t)}</b> ${notaBadge(p.pid || p.id)}
     ${s ? `<small>${s.fora ? 'fora do jogo' : '<span data-susp="' + p.id + '">volta em ' + icFmt(s.resta) + '</span>'}</small>` : ''}<div class="ic-bd">${bd}</div></div></div>
     ${j && m && m.status !== 'fim' ? `<div class="ic-btns">${btn('gol', IC.gol)}${btn('car', IC.am, 'data-c="am"')}${btn('car', IC.ve, 'data-c="ve"')}</div>` : ''}</div>`;
 }
@@ -2340,10 +2678,10 @@ function icColuna(id, m, j) {
   const tit = t.players.filter(p => p.tit !== false), ban = t.players.filter(p => p.tit === false);
   return `<div class="ic-col"><h4>${esc(t.nome)}</h4>
     <small class="muted">Titulares</small>${tit.map(p => icCartaoJog(p, t, m, j)).join('') || '<p class="muted">—</p>'}
-    <small class="muted">Banco</small>${ban.map(p => icCartaoJog(p, t, m, j)).join('') || '<p class="muted">—</p>'}</div>`;
+    <details class="banco" data-banco="${id}" ${icBancoOpen[id] ? 'open' : ''}><summary>Banco (${ban.length})</summary>${ban.map(p => icCartaoJog(p, t, m, j)).join('') || '<p class="muted">—</p>'}</details></div>`;
 }
 function icViewJogo(el) {
-  const ch = icChave(), j = icJuiz();
+  const ch = icChaveSel(), j = icJuiz();
   if (!ch) { el.innerHTML = '<div class="card"><p class="muted">O chaveamento ainda não foi gerado.</p></div>'; return; }
   if (!icSel && !icSemAuto) { const v = db.ic.matches.find(x => icEmJogo(x)); if (v) icSel = v.id; }
   const node = icSel && ch.byId[icSel];
@@ -2356,11 +2694,11 @@ function icViewJogo(el) {
   const nome = { agendado: 'Agendado', live: 'Ao vivo', paused: 'Pausado', intervalo: 'Intervalo', fim: 'Encerrado' }[status];
   const tempoTxt = status === 'fim' ? 'Fim' : (m && m.half === 2 ? '2º tempo' : '1º tempo');
   /* placar no meio, um time de cada lado */
-  let h = `<div class="card"><div class="row between"><button class="btn-ghost" data-ica="voltar">← Jogos</button><span class="pill">${nome}${m && m.hora ? ' · ' + esc(m.hora) : ''}</span></div>
+  let h = `<div class="card"><div class="row between"><button class="btn-ghost" data-ica="voltar">← Jogos</button><span class="pill">${nome}${icQuando(m)}</span></div>
     <div class="ic-placar"><div><small>${esc(icNome(node.a))}</small><b>${ga}</b></div><div><div class="ic-clock" id="icClock">${icFmt(icElapsed(m))}</div><small>${tempoTxt}</small></div><div><small>${esc(icNome(node.b))}</small><b>${gb}</b></div></div>`;
   if (j && status !== 'fim') {
     if (status === 'agendado') h += `<div class="row wrap" style="margin-top:10px">${[node.a, node.b].map(id => `<label style="flex:1;min-width:140px">${esc(icNome(id))} usa número na camisa?<select data-usanum="${id}"><option value="1" ${(icTeam(id) || {}).usaNum === false ? '' : 'selected'}>Sim</option><option value="0" ${(icTeam(id) || {}).usaNum === false ? 'selected' : ''}>Não (nome e série)</option></select></label>`).join('')}</div>
-      <div class="row wrap" style="margin-top:10px"><label style="flex:1;min-width:120px">Minutos por tempo<input id="icDur" type="number" min="1" max="90" value="${(m && m.dur) || 20}"></label><label style="flex:1;min-width:120px">Horário<input id="icHora" maxlength="8" placeholder="09:00" value="${esc((m && m.hora) || '')}"></label></div>`;
+      <div class="row wrap" style="margin-top:10px"><label style="flex:1;min-width:120px">Minutos por tempo<input id="icDur" type="number" min="1" max="90" value="${(m && m.dur) || 20}"></label><label style="flex:1;min-width:120px">Data<input id="icData" type="date" value="${esc((m && m.data) || '')}"></label><label style="flex:1;min-width:120px">Horário<input id="icHora" maxlength="8" placeholder="09:00" value="${esc((m && m.hora) || '')}"></label></div>`;
     h += `<div class="row wrap" style="margin-top:10px">${status === 'live' ? '<button class="btn-ghost" data-ica="pause">Pausar</button>'
       : status === 'intervalo' ? '<button class="btn-small" data-ica="play2">Iniciar 2º tempo</button>'
       : `<button class="btn-small" data-ica="play">${status === 'agendado' ? 'Iniciar jogo' : 'Continuar'}</button>`}
@@ -2369,10 +2707,14 @@ function icViewJogo(el) {
       <p class="muted">Toque na bola do jogador para marcar o gol (o site pergunta a assistência). Cartão amarelo/vermelho direto no nome. O apito toca sozinho no fim de cada tempo.</p>`;
   } else if (!j && status !== 'fim') h += '<p class="muted">O juiz controla o jogo. Esta tela atualiza sozinha.</p>';
   if (j && status === 'fim') {
-    if (ga === gb && !(m.pen === node.a || m.pen === node.b)) h += `<p class="muted">Empate. Quem venceu nos pênaltis?</p><div class="row wrap"><button class="btn-small" data-ica="pen" data-team="${node.a}">${esc(icNome(node.a))}</button><button class="btn-small" data-ica="pen" data-team="${node.b}">${esc(icNome(node.b))}</button></div>`;
+    if (ga === gb && !icEhLiga(node) && !(m.pen === node.a || m.pen === node.b)) h += `<p class="muted">Empate. Quem venceu nos pênaltis?</p><div class="row wrap"><button class="btn-small" data-ica="pen" data-team="${node.a}">${esc(icNome(node.a))}</button><button class="btn-small" data-ica="pen" data-team="${node.b}">${esc(icNome(node.b))}</button></div>`;
     h += '<div class="row" style="margin-top:8px"><button class="btn-ghost" data-ica="reabrir">Reabrir jogo (corrigir)</button></div>';
   }
   h += '</div>';
+  /* favorito pelas notas */
+  const tits = id => ((icTeam(id) || {}).players || []).filter(p => p.tit !== false).map(p => p.pid || p.id);
+  if (status !== 'fim') h += favCard(icNome(node.a), tits(node.a), icNome(node.b), tits(node.b)) + icPrevCard(node.a, node.b);
+  if (m && status === 'fim') h += icRelatorio(m, node);
   /* elencos: titulares e banco, lado a lado */
   h += `<div class="ic-cols">${icColuna(node.a, m, j)}${icColuna(node.b, m, j)}</div>`;
   /* craques do jogo */
@@ -2381,14 +2723,26 @@ function icViewJogo(el) {
   /* lances (o juiz pode anular um gol) */
   const evs = (m ? m.events : []).slice().reverse();
   h += `<div class="card"><h3>Lances</h3>${evs.length ? evs.map(e => `<div class="ic-ev">${e.type === 'gol' ? IC.gol : e.type === 'am' ? IC.am : IC.ve}<span class="muted">${Math.floor(e.at / 60000)}'</span><span style="flex:1">${icEventoTxt(e, m)}</span>${j && e.type === 'gol' && status !== 'fim' ? `<button class="btn-ghost" data-ica="anular" data-e="${e.id}">${e.anulado ? 'Validar' : 'Anular'}</button>` : ''}</div>`).join('') : '<p class="muted">Nenhum lance ainda.</p>'}</div>`;
+  if (m && status === 'fim') h += icBlocoNotas(m, node, j);
   /* votação: só quem está jogando, e nunca os alunos dos times que estão em campo */
   if (m && m.status !== 'agendado') h += icBlocoVoto(m, node);
   el.innerHTML = h;
   if (j && status === 'agendado') {
     $('icDur').onchange = () => { const mm = icGarante(node); mm.dur = Math.max(1, Math.min(90, parseInt($('icDur').value, 10) || 20)); save(); };
     el.querySelectorAll('[data-usanum]').forEach(sel => sel.onchange = () => { const t = icTeam(sel.dataset.usanum); if (t) { t.usaNum = sel.value === '1'; save(); } });
+    $('icData').onchange = () => { const mm = icGarante(node); mm.data = $('icData').value; save(); };
     $('icHora').onchange = () => { const mm = icGarante(node); mm.hora = $('icHora').value.trim(); save(); };
   }
+  const bn = $('icSalvaNotas');
+  if (bn) bn.onclick = () => {
+    const mm = icGarante(node); mm.notas = mm.notas || {};
+    el.querySelectorAll('[data-nota]').forEach(inp => {
+      const v = inp.value === '' ? null : Math.max(0, Math.min(10, Math.round(parseFloat(inp.value.replace(',', '.')) * 2) / 2));
+      if (v == null || isNaN(v)) delete mm.notas[inp.dataset.nota]; else mm.notas[inp.dataset.nota] = v;
+    });
+    Object.keys(icNotaDraft).forEach(k => delete icNotaDraft[k]);
+    save(); toast('Notas salvas.', 'ok');
+  };
   const fv = $('icFormVoter');
   if (fv) fv.onsubmit = e => {
     e.preventDefault();
@@ -2397,6 +2751,14 @@ function icViewJogo(el) {
     localStorage.setItem('jr_ic_voter', JSON.stringify({ nome: nomeV, team: $('icVTeam').value }));
     renderInterclasse();
   };
+}
+function icBlocoNotas(m, node, j) {
+  const jog = icJogadoresDoJogo(m, node), notas = m.notas || {};
+  if (!j && !jog.some(p => notas[p.pid || p.id] != null && notaVisivel(p.pid || p.id))) return '';
+  const lin = p => { const k = p.pid || p.id, v = notas[k];
+    return j ? `<div class="row between"><span class="row" style="gap:8px">${icAv(p)}<span>${esc(p.nome)} <small class="muted">${esc(p.time)}</small></span></span><span class="row" style="gap:6px"><button type="button" class="btn-ghost qbtn" data-quest="${esc(k)}" data-qid="${p.id}" data-qnome="${esc(p.nome)}">Questionário</button><input class="nota-in" type="number" min="0" max="10" step="0.5" inputmode="decimal" data-nota="${esc(k)}" value="${icNotaDraft[k] != null ? esc(icNotaDraft[k]) : (v != null ? v : '')}" placeholder="0-10"></span></div>`
+      : (v != null && notaVisivel(k) ? `<div class="row between"><span>${esc(p.nome)} <small class="muted">${esc(p.time)}</small></span><b>${nTxt(+v)}</b></div>` : ''); };
+  return `<div class="card"><h3>Notas do jogo</h3>${j ? '<p class="muted">De 0 a 10, de 0,5 em 0,5. Fica no perfil do jogador (se ele deixar a nota pública).</p>' : ''}${jog.map(lin).join('')}${j ? '<button class="btn" type="button" id="icSalvaNotas" style="margin-top:10px">Salvar notas</button>' : ''}</div>`;
 }
 function icBlocoVoto(m, node) {
   const votos = db.ic.votes[m.id] || {}, meu = votos[device()], perfil = icPerfil();
@@ -2421,41 +2783,60 @@ function icBlocoVoto(m, node) {
 }
 
 /* ---- Times ---- */
+function icAddRegHtml(t) {
+  const op = db.players.filter(p => icAceita(t, p) && !t.players.some(x => x.pid === p.id)).map(p => `<option value="${p.id}">${esc(dname(p))} (${esc(turmaTxt(p))})</option>`).join('');
+  return op ? `<form class="row wrap icAddReg" data-id="${t.id}" style="margin-top:10px"><select name="pid" style="flex:2;min-width:160px"><option value="">Aluno cadastrado…</option>${op}</select><button class="btn-small" type="submit">Colocar no time</button></form>` : '<p class="muted">Nenhum aluno cadastrado com essa modalidade ainda.</p>';
+}
 function icViewTimes(el) {
   const j = icJuiz();
   let h = `<form id="icFormTime" class="card"><h3>Cadastrar time</h3><p class="muted">Sem PIN. Só quem cadastra o time (neste aparelho) pode editar depois.</p>
     <label>Nome do time<input id="icTNome" maxlength="30" required></label>
     <label>Turma<input id="icTTurma" maxlength="20" placeholder="ex.: 6º ano A"></label>
+    <label>Modalidade<select id="icTMod"><option value="campo">Futebol de campo (11 titulares)</option><option value="quadra">Futsal de quadra (5 titulares)</option><option value="volei">Vôlei</option></select></label>
+    <div class="row wrap" style="gap:8px"><label style="flex:1;min-width:140px">Quem joga<select id="icTGen"><option value="misto">Misto</option><option value="masc">Masculino</option><option value="fem">Feminino</option></select></label>
+    <label style="flex:1;min-width:140px">Vôlei: em quadra<select id="icTVsz"><option value="6">6 jogadores</option><option value="2">Dupla (2)</option></select></label></div>
     <label>Técnico (professor)<input id="icTTec" maxlength="40" required></label>
     <button class="btn" type="submit">Cadastrar time</button></form>`;
   h += db.ic.teams.map(t => {
     const ed = icPodeEditar(t), jogoAt = icJogoAtivoDoTime(t.id);
     return `<div class="card"><div class="row between"><h3 style="margin:0">${esc(t.nome)}</h3>${ed ? `<button class="btn-danger" data-ica="delTime" data-id="${t.id}">Excluir</button>` : ''}</div>
       <p class="muted">${esc(t.turma || '')} · Técnico: ${esc(t.tecnico)} · ${t.players.length} aluno(s)</p>
+      <p class="muted">${icModTxt(t)}${ed && (t.mod === 'campo' || t.mod === 'quadra') ? ` · <select data-icmod="${t.id}" style="width:auto;display:inline-block"><option value="campo" ${t.mod === 'quadra' ? '' : 'selected'}>Campo</option><option value="quadra" ${t.mod === 'quadra' ? 'selected' : ''}>Quadra</option></select>` : ''}</p>
+      ${icInscHtml(t, ed)}
       <div class="stack">${t.players.map(p => {
         const s = jogoAt && icSuspensao(jogoAt, p.id);
-        return `<div class="row between" style="gap:8px"><span class="row" style="gap:8px;${s ? 'opacity:.5;text-decoration:line-through' : ''}">${ed ? `<button class="photo-btn" data-ica="foto" data-id="${t.id}" data-p="${p.id}" aria-label="Foto">${icAv(p)}</button>` : icAv(p)}<span>${icRot(p, t)}${s ? ' <small>(' + (s.fora ? 'fora do jogo' : 'indisponível · volta em ' + icFmt(s.resta)) + ')</small>' : ''}</span></span>${ed ? `<span class="row" style="gap:6px"><button class="btn-ghost" data-ica="conq" data-id="${t.id}" data-p="${p.id}" aria-label="Conquistas">${IC.trofeu}${icConquistas(p).filter(x => x.ok).length}</button><button class="btn-ghost" data-ica="tit" data-id="${t.id}" data-p="${p.id}">${p.tit === false ? 'Banco' : 'Titular'}</button><button class="btn-ghost" data-ica="delJog" data-id="${t.id}" data-p="${p.id}">✕</button></span>` : `<small class="muted">${p.tit === false ? 'Banco' : 'Titular'}</small>`}</div>`;
+        return `<div class="row between" style="gap:8px"><span class="row" style="gap:8px;${s ? 'opacity:.5;text-decoration:line-through' : ''}">${ed && !icBase(p).semFoto ? `<button class="photo-btn" data-ica="foto" data-id="${t.id}" data-p="${p.id}" aria-label="Foto">${icAv(p)}</button>` : icAv(p)}<span>${icRot(p, t)}${s ? ' <small>(' + (s.fora ? 'fora do jogo' : 'indisponível · volta em ' + icFmt(s.resta)) + ')</small>' : ''}${ed ? `<br><button type="button" class="link-btn" data-ica="semf" data-id="${t.id}" data-p="${p.id}">${icBase(p).semFoto ? 'Quero colocar foto' : 'Sem foto'}</button>` : ''}</span></span>${ed ? `<span class="row" style="gap:6px"><button class="btn-ghost" data-ica="conq" data-id="${t.id}" data-p="${p.id}" aria-label="Conquistas">${IC.trofeu}${icConquistas(p).filter(x => x.ok).length}</button><button class="btn-ghost" data-ica="tit" data-id="${t.id}" data-p="${p.id}">${p.tit === false ? 'Banco' : 'Titular'}</button><button class="btn-ghost" data-ica="delJog" data-id="${t.id}" data-p="${p.id}">✕</button></span>` : `<small class="muted">${p.tit === false ? 'Banco' : 'Titular'}</small>`}</div>`;
       }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}</div>
+      ${ed && (t.mod === 'volei' || t.gen === 'fem') ? icAddRegHtml(t) : ''}
       ${ed ? `<form class="row wrap icFormJog" data-id="${t.id}" style="margin-top:10px"><input name="nome" maxlength="40" placeholder="Nome do aluno" required style="flex:2;min-width:140px"><input name="num" maxlength="2" inputmode="numeric" placeholder="Nº" style="flex:1;min-width:60px"><button class="btn-small" type="submit">Adicionar</button></form>` : ''}</div>`;
   }).join('') || '<div class="card"><p class="muted">Nenhum time cadastrado ainda.</p></div>';
   el.innerHTML = h;
+  el.querySelectorAll('[data-icpart]').forEach(sel => sel.onchange = () => { const t = icTeam(sel.dataset.icpart); if (!t || !icPodeEditar(t)) return; t.part = sel.value; save(); });
+  el.querySelectorAll('[data-icmod]').forEach(sel => sel.onchange = () => { const t = icTeam(sel.dataset.icmod); if (!t || !icPodeEditar(t)) return; t.mod = sel.value === 'quadra' ? 'quadra' : 'campo'; let n = 0; t.players.forEach(p => { if (p.tit !== false) { if (n >= icMax(t)) p.tit = false; else n++; } }); save(); });
   $('icFormTime').onsubmit = e => {
     e.preventDefault();
     const nome = $('icTNome').value.trim(), tec = $('icTTec').value.trim();
     if (!nome || !tec) return;
     if (temOfensa(nome) || temOfensa(tec)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
     if (db.ic.teams.some(t => t.nome.toLowerCase() === nome.toLowerCase())) return toast('Já existe um time com esse nome.', 'bad');
-    db.ic.teams.push({ id: novoId('t'), nome, turma: $('icTTurma').value.trim(), tecnico: tec, device: device(), players: [] });
+    db.ic.teams.push({ id: novoId('t'), nome, turma: $('icTTurma').value.trim(), mod: ['quadra', 'volei'].includes($('icTMod').value) ? $('icTMod').value : 'campo', gen: $('icTGen').value, vsz: +$('icTVsz').value === 2 ? 2 : 6, tecnico: tec, device: device(), players: [] });
     save(); toast('Time cadastrado!');
-    if (db.ic.chave) toast('Atenção: o chaveamento já foi gerado; este time só entra se o juiz refizer o sorteio.', 'bad');
+    if (icTorList().length) toast('Atenção: já existe torneio; este time só entra num torneio novo.', 'bad');
   };
+  el.querySelectorAll('.icAddReg').forEach(f => f.onsubmit = e => {
+    e.preventDefault();
+    const t = icTeam(f.dataset.id); if (!t || !icPodeEditar(t)) return;
+    const p = db.players.find(x => x.id === f.pid.value); if (!p) return toast('Escolha um aluno.', 'bad');
+    icPoeJogador(t, p); save(); toast(dname(p) + ' entrou no time.', 'ok');
+  });
   el.querySelectorAll('.icFormJog').forEach(f => f.onsubmit = e => {
     e.preventDefault();
     const t = icTeam(f.dataset.id); if (!t || !icPodeEditar(t)) return;
     const nome = f.nome.value.trim(); if (!nome) return;
     if (temOfensa(nome)) return toast('Nome bloqueado: linguagem inadequada.', 'bad');
     if (t.players.length >= 25) return toast('Máximo de 25 alunos por time.', 'bad');
-    t.players.push({ id: novoId('a'), nome, num: f.num.value.replace(/\D/g, '').slice(0, 2), tit: t.players.filter(x => x.tit !== false).length < 11 });
+    if (t.players.length >= icElencoMax(t)) toast(`Atenção: para jogar a Interclasse o time pode ter no máximo ${icElencoMax(t)} jogadores.`, 'bad');
+    t.players.push({ id: novoId('a'), nome, num: f.num.value.replace(/\D/g, '').slice(0, 2), tit: t.players.filter(x => x.tit !== false).length < icMax(t) });
     save();
   });
 }
@@ -2498,14 +2879,22 @@ function icClick(e) {
   }
   if (a === 'delTime') {
     const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return;
-    const naChave = db.ic.chave && db.ic.chave.seeds.includes(t.id);
+    const torsT = icTorList().filter(x => x.chave && x.chave.seeds.includes(t.id)), naChave = torsT.length > 0;
     if (naChave && !j) return toast('Este time já está no chaveamento. Peça ao juiz.', 'bad');
     if (!confirm(naChave ? 'Excluir o time vai apagar o chaveamento e os jogos. Continuar?' : 'Excluir o time ' + t.nome + '?')) return;
     db.ic.teams = db.ic.teams.filter(x => x.id !== t.id);
-    if (naChave) { db.ic.chave = null; db.ic.matches = []; db.ic.votes = {}; }
+    torsT.forEach(x => icApagaTorneioJogos(x.id));
+    torsT.forEach(x => { x.chave = null; });
     save(); return;
   }
-  if (a === 'tit') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; const p = t.players.find(x => x.id === b.dataset.p); if (p) { p.tit = p.tit === false; save(); } return; }
+  if (a === 'tit') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; const p = t.players.find(x => x.id === b.dataset.p); if (p) { if (p.tit === false && t.players.filter(x => x.tit !== false).length >= icMax(t)) return toast(`${icModTxt(t)}: já tem ${icMax(t)} titulares. Mande um para o banco antes.`, 'bad'); p.tit = p.tit === false; save(); } return; }
+  if (a === 'semf') {
+    const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return;
+    const p = t.players.find(x => x.id === b.dataset.p); if (!p) return;
+    if (icBase(p).semFoto) { setSemFoto(icBase(p).id, false); icFotoAlvo = { t: t.id, p: p.id }; $('icFoto').click(); }
+    else setSemFoto(icBase(p).id, true);
+    return;
+  }
   if (a === 'foto') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; icFotoAlvo = { t: t.id, p: b.dataset.p }; $('icFoto').click(); return; }
   if (a === 'trocaPerfil') {
     const pf = icPerfil(), mm = icMatch(icSel);
@@ -2513,22 +2902,51 @@ function icClick(e) {
     localStorage.removeItem('jr_ic_voter'); renderInterclasse(); return;
   }
   if (a === 'conq') { const t = icTeam(b.dataset.id), p = t && t.players.find(x => x.id === b.dataset.p); if (p) icModalConquistas(t, p); return; }
+  if (a === 'conf') {
+    const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return;
+    const ins = db.ic.insc; if (!ins || !ins.aberta) return toast('As inscrições não estão abertas.', 'bad');
+    if (t.players.length < icMin(t)) return toast(`Arrume mais ${icMin(t) - t.players.length} jogador(es) para participar.`, 'bad');
+    if (t.players.length > icElencoMax(t)) return toast(`Tire ${t.players.length - icElencoMax(t)} jogador(es): o limite é ${icElencoMax(t)}.`, 'bad');
+    t.conf = ins.ed; save(); toast('Participação confirmada!', 'ok'); return;
+  }
+  if (a === 'desconf') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; t.conf = null; save(); return; }
   if (a === 'delJog') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; t.players = t.players.filter(p => p.id !== b.dataset.p); save(); return; }
   /* daqui pra baixo: só o juiz */
   if (!j) return toast('Só o juiz pode fazer isso. Toque em "Sou o juiz".', 'bad');
+  if (a === 'inscAbre') { db.ic.insc = { ed: novoId('e'), aberta: true }; save(); toast('Inscrições abertas.', 'ok'); return; }
+  if (a === 'inscFecha') { if (db.ic.insc) db.ic.insc.aberta = false; save(); return; }
+  if (a === 'torSel') { icNovo = false; icTid = b.dataset.id; icSel = null; renderInterclasse(); return; }
+  if (a === 'torNovo') { icNovo = true; renderInterclasse(); return; }
   if (a === 'gerar') {
-    if (db.ic.teams.length < 2) return toast('Cadastre pelo menos 2 times.', 'bad');
-    if ((db.ic.chave || db.ic.matches.length) && !confirm('Refazer o sorteio apaga todos os jogos e votos do interclasse. Continuar?')) return;
-    const ids = db.ic.teams.map(t => t.id);
-    for (let i = ids.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [ids[i], ids[k]] = [ids[k], ids[i]]; }
-    db.ic.chave = { seeds: ids }; db.ic.matches = []; db.ic.votes = {}; icSel = null; save(); return;
+    const mod = $('icNMod') ? $('icNMod').value : icNovoMod, gen = $('icNGen') ? $('icNGen').value : icNovoGen;
+    const fake = { mod, gen };
+    const ok = db.ic.teams.filter(t => icTimeEntra(t, fake) && icElegivel(t).ok).map(t => t.id);
+    const fmt = $('icFormato') ? $('icFormato').value : 'mata';
+    if (ok.length < 2) return toast(`Precisa de pelo menos 2 times prontos (mínimo ${ICMIN} jogadores cada).`, 'bad');
+    if (fmt === 'grupos' && ok.length < 4) return toast('Grupos + mata-mata precisa de pelo menos 4 times.', 'bad');
+    for (let i = ok.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [ok[i], ok[k]] = [ok[k], ok[i]]; }
+    const tid = icTorList().length ? novoId('q') : 't0';
+    const nome = ($('icNNome') && $('icNNome').value.trim()) || (MODNOME[mod] + ' ' + GENNOME[gen]);
+    db.ic.torneios = { ...(db.ic.torneios || {}), [tid]: { id: tid, nome, mod, gen, chave: { formato: fmt, seeds: ok, terceiro: $('icTerc') ? $('icTerc').checked : true, custom: [] } } };
+    if (db.ic.insc) db.ic.insc.aberta = false;
+    icTid = tid; icNovo = false; icNovoNome = ''; icSel = null; save(); return;
   }
-  const ch = icChave(), node = ch && icSel && ch.byId[icSel]; if (!node) return;
+  if (a === 'refazer') {
+    if (!confirm('Refazer o torneio apaga todos os jogos e votos dele. Continuar?')) return;
+    const tid = icTidAtual(); icApagaTorneioJogos(tid);
+    const t = { ...(db.ic.torneios || {}) }; delete t[tid]; db.ic.torneios = t; icTid = null; icSel = null; save(); return;
+  }
+  if (a === 'addJogo') {
+    const x = $('icCA').value, y = $('icCB').value;
+    if (!x || !y || x === y) return toast('Escolha dois times diferentes.', 'bad');
+    const tor = icTor(icTidAtual()); tor.chave.custom = (tor.chave.custom || []).concat([{ id: 'c' + Date.now().toString(36), a: x, b: y }]); save(); return;
+  }
+  const ch = icChaveSel(), node = ch && icSel && ch.byId[icSel]; if (!node) return;
   const m = icGarante(node);
   if (a === 'play') { if (m.status !== 'agendado' && m.status !== 'paused') return; m.status = 'live'; m.t0 = Date.now(); m.half = m.half || 1; save(); return; }
   if (a === 'play2') { if (m.status !== 'intervalo') return; m.half = 2; m.base = icDur(m); m.status = 'live'; m.t0 = Date.now(); save(); return; }
   if (a === 'pause') { if (m.status !== 'live') return; m.base = icElapsed(m); m.status = 'paused'; m.t0 = null; save(); return; }
-  if (a === 'fim') { if (!confirm('Encerrar este jogo?')) return; m.base = icElapsed(m); m.status = 'fim'; m.t0 = null; save(); return; }
+  if (a === 'fim') { if (!confirm('Encerrar este jogo?')) return; m.base = icElapsed(m); m.status = 'fim'; m.fimAt = Date.now(); m.t0 = null; save(); return; }
   if (a === 'reabrir') { m.status = 'paused'; m.pen = null; save(); return; }
   if (a === 'pen') { m.pen = b.dataset.team; save(); return; }
   if (a === 'desfazer') { m.events = m.events.slice(0, -1); save(); return; }
@@ -2572,5 +2990,385 @@ function icModalCartao(node, tid, pid, cor) {
   };
 }
 
+
+/* ===================== v11: inscrição, tabela, agenda, previsão, histórico, relatório e questionário ===================== */
+const ICMIN = 5;
+const icElencoMax = t => !t ? 18 : t.mod === 'quadra' ? 10 : t.mod === 'volei' ? (+t.vsz === 2 ? 3 : 12) : t.mod === 'pingpong' ? 1 : 18;
+const icMin = t => !t ? ICMIN : t.mod === 'volei' ? icMax(t) : t.mod === 'pingpong' ? 1 : ICMIN;
+const dataBR = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? m[3] + '/' + m[2] : ''; };
+const icQuando = m => { const q = [dataBR(m && m.data), m && m.hora].filter(Boolean).join(' '); return q ? ' · ' + esc(q) : ''; };
+function icElegivel(t) {
+  const n = t.players.length, max = icElencoMax(t), ins = db.ic.insc;
+  if (t.part === 'nunca') return { ok: false, motivo: 'marcou "Nunca"' };
+  if (n < icMin(t)) return { ok: false, motivo: `faltam ${icMin(t) - n} jogador(es)` };
+  if (n > max) return { ok: false, motivo: `${n - max} a mais que o limite (${max})` };
+  if (t.part === 'sempre') return { ok: true, motivo: 'entra sempre' };
+  if (ins && ins.aberta && t.conf === ins.ed) return { ok: true, motivo: 'confirmado' };
+  return { ok: false, motivo: ins && ins.aberta ? 'ainda não confirmou' : 'aguardando as inscrições' };
+}
+function icApagaTorneioJogos(tid) {
+  const meu = id => tid === 't0' ? !String(id).includes('_') : String(id).startsWith(tid + '_');
+  db.ic.matches = db.ic.matches.filter(m => !meu(m.id));
+  Object.keys(db.ic.votes || {}).forEach(k => { if (meu(k)) delete db.ic.votes[k]; });
+}
+function icChips() {
+  const l = icTorList(), j = icJuiz(), at = icTidAtual();
+  return `<div class="chips tor-chips">${l.map(t => `<button class="chip ${!icNovo && t.id === at ? 'on' : ''}" data-ica="torSel" data-id="${t.id}">${esc(icTorRot(t))}</button>`).join('')}${j ? `<button class="chip ${icNovo ? 'on' : ''}" data-ica="torNovo">+ Novo torneio</button>` : ''}</div>`;
+}
+function icPainelTorneio(el) {
+  const j = icJuiz(), ins = db.ic.insc, ab = !!(ins && ins.aberta);
+  const fake = { mod: icNovoMod, gen: icNovoGen };
+  const times = db.ic.teams.filter(t => icTimeEntra(t, fake));
+  const lin = times.map(t => {
+    const e = icElegivel(t);
+    return `<div class="row between" style="gap:8px;margin:6px 0"><span>${e.ok ? '✅' : '⚠️'} <b>${esc(t.nome)}</b> <small class="muted">${t.players.length} jogador(es)${t.gen === 'fem' ? ' · feminino' : ''}</small></span><small class="${e.ok ? 'neon' : 'muted'}">${esc(e.motivo)}</small></div>`;
+  }).join('') || `<p class="muted">Nenhum time de ${esc(MODNOME[icNovoMod].toLowerCase())} ${esc(GENNOME[icNovoGen].toLowerCase())} ainda. Cadastre na aba Times.</p>`;
+  const ok = times.filter(t => icElegivel(t).ok).length;
+  let h = icChips();
+  if (j) h += `<div class="card"><h3>Novo torneio</h3>
+    <label>Nome (opcional)<input id="icNNome" maxlength="30" value="${esc(icNovoNome)}" placeholder="${esc(MODNOME[icNovoMod] + ' ' + GENNOME[icNovoGen])}"></label>
+    <div class="row wrap" style="gap:8px"><label style="flex:1;min-width:140px">Modalidade<select id="icNMod">${Object.entries(MODNOME).map(([k, v]) => `<option value="${k}" ${icNovoMod === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label style="flex:1;min-width:140px">Quem joga<select id="icNGen">${Object.entries(GENNOME).map(([k, v]) => `<option value="${k}" ${icNovoGen === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div></div>`;
+  h += `<div class="card"><h3>Times desse torneio</h3><p class="muted">${ab ? 'Inscrições abertas: capitães que marcaram "Às vezes" já podem confirmar na aba Times.' : `Times que marcaram "Sempre" e estão completos entram sozinhos.`}</p>${lin}<p class="muted">${ok} time(s) pronto(s) para jogar.</p></div>`;
+  if (j) h += `<div class="card"><h3>Montar o torneio</h3>
+    <label>Formato<select id="icFormato">${Object.entries(ICFMT).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+    <label class="row" style="gap:8px"><input type="checkbox" id="icTerc" checked style="width:auto"> Disputa de 3º lugar</label>
+    <div class="row wrap" style="margin-top:10px"><button class="btn-ghost" data-ica="${ab ? 'inscFecha' : 'inscAbre'}">${ab ? 'Fechar inscrições' : 'Abrir inscrições'}</button>
+    <button class="btn" data-ica="gerar">Começar o torneio (sorteio)</button></div></div>`;
+  else h += '<p class="muted">O juiz abre as inscrições e começa o torneio. Quando começar, o site sorteia os times sozinho.</p>';
+  el.innerHTML = h;
+  if ($('icNMod')) {
+    $('icNMod').onchange = () => { icNovoMod = $('icNMod').value; icNovoGen = icNovoMod === 'volei' || icNovoMod === 'pingpong' ? 'misto' : 'masc'; icNovoNome = ''; renderInterclasse(); };
+    $('icNGen').onchange = () => { icNovoGen = $('icNGen').value; renderInterclasse(); };
+    $('icNNome').oninput = () => { icNovoNome = $('icNNome').value; };
+  }
+}
+function icInscHtml(t, ed) {
+  const e = icElegivel(t), ins = db.ic.insc, ab = !!(ins && ins.aberta), part = t.part || 'as vezes', n = t.players.length, max = icElencoMax(t);
+  const nomes = { sempre: 'Sempre', 'as vezes': 'Às vezes', nunca: 'Nunca' };
+  const falta = n < icMin(t) ? `<p class="aviso-min">Você não consegue jogar a Interclasse ainda: arrume mais ${icMin(t) - n} jogador(es).</p>`
+    : n > max ? `<p class="aviso-min">O time tem ${n - max} jogador(es) a mais: o limite é ${max}.</p>` : '';
+  const conf = part === 'as vezes' && ab && ed ? (t.conf === ins.ed ? `<button class="btn-ghost" data-ica="desconf" data-id="${t.id}">Cancelar confirmação</button>` : `<button class="btn-small" data-ica="conf" data-id="${t.id}">Confirmar participação</button>`) : '';
+  return `<div class="insc"><div class="row between wrap" style="gap:8px"><span class="muted">Jogar a Interclasse:</span>${ed ? `<select data-icpart="${t.id}" style="width:auto">${Object.entries(nomes).map(([k, v]) => `<option value="${k}" ${part === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : `<b>${nomes[part]}</b>`}</div>
+    ${falta}<p class="muted">${e.ok ? '✅ Time pronto: ' : '⏳ '}${esc(e.motivo)}</p>${conf}</div>`;
+}
+function icTabelaHtml(tb) {
+  const cab = '<tr><th>#</th><th>Time</th><th>P</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GP</th><th>GC</th><th>SG</th></tr>';
+  const lin = tb.rows.map((r, i) => `<tr class="${tb.passam && i < tb.passam ? 'cl' : ''}"><td>${i + 1}</td><td class="tn">${esc(icNome(r.id))}</td><td><b>${r.pts}</b></td><td>${r.j}</td><td>${r.v}</td><td>${r.e}</td><td>${r.d}</td><td>${r.gp}</td><td>${r.gc}</td><td>${r.sg}</td></tr>`).join('');
+  return `<div class="card"><h3>${esc(tb.nome)}</h3><div class="tabx"><table class="tab-camp">${cab}${lin}</table></div><p class="muted">Vitória = 3 pontos, empate = 1, derrota = 0. Desempate: saldo de gols, depois gols feitos.${tb.passam ? ' Os 2 primeiros vão para a semifinal.' : ''}</p></div>`;
+}
+let simA = '', simB = '';
+function icViewTabela(el) {
+  const ch = icChave();
+  let h = (icTorList().length > 1 ? icChips() : '') + (!ch || !ch.tabelas.length
+    ? `<div class="card"><h3>Tabela</h3><p class="muted">${ch ? 'No mata-mata não existe tabela de pontos: veja o Torneio.' : 'A tabela aparece quando o torneio começar, nos formatos pontos corridos, grupos ou personalizado.'}</p></div>`
+    : ch.tabelas.map(icTabelaHtml).join(''));
+  const op = v => db.ic.teams.map(t => `<option value="${t.id}" ${v === t.id ? 'selected' : ''}>${esc(t.nome)}</option>`).join('');
+  h += `<div class="card"><h3>Simulador de partidas</h3><p class="muted">Escolha dois times e veja a previsão.</p>
+    <div class="row wrap"><select id="simA" style="flex:1"><option value="">Time 1</option>${op(simA)}</select><b>x</b><select id="simB" style="flex:1"><option value="">Time 2</option>${op(simB)}</select></div></div><div id="simOut"></div>`;
+  el.innerHTML = h;
+  const up = () => { simA = $('simA').value; simB = $('simB').value; $('simOut').innerHTML = simA && simB && simA !== simB ? icPrevCard(simA, simB) : ''; };
+  $('simA').onchange = up; $('simB').onchange = up; up();
+}
+function icViewAgenda(el) {
+  const ch = icTorList().length ? true : null;
+  const nodes = icTorList().flatMap(x => { const c = icChave(x.id); return c ? Object.values(c.byId) : []; }).filter(n => n.a && n.b && !n.bye);
+  const key = n => ((n.m && n.m.data) || '9999-99-99') + ' ' + ((n.m && n.m.hora) || '99:99');
+  const vivos = nodes.filter(n => n.m && icEmJogo(n.m));
+  const prox = nodes.filter(n => !n.m || n.m.status === 'agendado').sort((x, y) => key(x).localeCompare(key(y)));
+  const fim = nodes.filter(n => n.m && n.m.status === 'fim').sort((x, y) => (y.m.fimAt || 0) - (x.m.fimAt || 0));
+  const box = (t, l, vazio) => `<div class="card"><h3>${t}</h3>${l.length ? '<div class="stack">' + l.map(icCardJogo).join('') + '</div>' : `<p class="muted">${vazio}</p>`}</div>`;
+  let h = '';
+  if (vivos.length) h += box('Ao vivo agora', vivos, '');
+  h += box('Próximos jogos da Interclasse', prox, ch ? 'Nenhum jogo marcado agora.' : 'O torneio ainda não começou.');
+  const pel = (db.ic.agenda || []).slice().sort((x, y) => (x.quando || '').localeCompare(y.quando || ''));
+  h += `<div class="card"><h3>Próximas peladas</h3>${pel.map(x => agItemHtml(x, false)).join('') || '<p class="muted">Nenhuma pelada marcada.</p>'}</div>`;
+  h += box('Jogos encerrados (relatórios)', fim, 'Os relatórios aparecem quando um jogo termina.');
+  el.innerHTML = h;
+}
+
+/* ---- Previsão (simulador): gols feitos/sofridos, jogos recentes e notas dos titulares ---- */
+function prevCalc(hA, hB, notaA, notaB) {
+  const todos = hA.concat(hB), base = Math.max(0.8, todos.length ? todos.reduce((s, x) => s + x.gf, 0) / todos.length : 1.5), K = 3;
+  const forca = h => {
+    let wf = K * base, wa = K * base, ws = K;
+    h.forEach((x, i) => { const w = i >= h.length - 3 ? 2 : 1; wf += x.gf * w; wa += x.ga * w; ws += w; });
+    return { atk: wf / ws, def: wa / ws };
+  };
+  const fa = forca(hA), fb = forca(hB);
+  let la = fa.atk * fb.def / base, lb = fb.atk * fa.def / base;
+  if (notaA != null && notaB != null && notaA > 0 && notaB > 0) { const f = Math.sqrt(Math.max(0.8, Math.min(1.25, notaA / notaB))); la *= f; lb /= f; }
+  la = Math.max(0.2, la); lb = Math.max(0.2, lb);
+  const pois = (l, k) => { let p = Math.exp(-l); for (let i = 1; i <= k; i++) p *= l / i; return p; };
+  let pA = 0, pE = 0, pB = 0; const pl = [];
+  for (let a = 0; a <= 8; a++) for (let b = 0; b <= 8; b++) { const p = pois(la, a) * pois(lb, b); if (a > b) pA += p; else if (a === b) pE += p; else pB += p; pl.push([a, b, p]); }
+  const t = pA + pE + pB; pl.sort((x, y) => y[2] - x[2]);
+  return { pA: pA / t, pE: pE / t, pB: pB / t, placares: pl.slice(0, 3), nA: hA.length, nB: hB.length, poucos: Math.min(hA.length, hB.length) < 3 };
+}
+function prevHtml(nA, nB, r) {
+  const pc = x => Math.round(x * 100);
+  const lin = (n, v) => `<div class="fav-lin"><span>${esc(n)}</span><span></span><span>${pc(v)}%</span></div><div class="fav-bar"><i style="width:${pc(v)}%"></i></div>`;
+  const fav = Math.abs(r.pA - r.pB) < 0.08 ? 'Jogo equilibrado' : `Favorito: <b>${esc(r.pA > r.pB ? nA : nB)}</b>`;
+  return `<div class="card prev"><h3>Previsão do jogo</h3><p>${fav}</p>${lin(nA + ' vence', r.pA)}${lin('Empate', r.pE)}${lin(nB + ' vence', r.pB)}
+    <p>Placares mais prováveis: ${r.placares.map(x => `<b>${x[0]} x ${x[1]}</b> (${pc(x[2])}%)`).join(' · ')}</p>
+    <p class="muted">Previsão estatística (gols feitos e sofridos, jogos recentes e notas), não é garantia do resultado real.${r.poucos ? ' Poucos jogos até agora, então a previsão ainda é fraca.' : ''}</p></div>`;
+}
+function icHistTime(id) {
+  return db.ic.matches.filter(m => m.status === 'fim' && (m.a === id || m.b === id)).sort((x, y) => (x.fimAt || 0) - (y.fimAt || 0)).map(m => {
+    const [a, b] = icScore(m, { a: m.a, b: m.b });
+    return m.a === id ? { gf: a, ga: b } : { gf: b, ga: a };
+  });
+}
+function icPrevCard(idA, idB) {
+  const tits = id => ((icTeam(id) || {}).players || []).filter(p => p.tit !== false).map(p => p.pid || p.id);
+  const med = ks => mediaDe(ks.map(k => notaDe(k).media).filter(v => v != null));
+  return prevHtml(icNome(idA), icNome(idB), prevCalc(icHistTime(idA), icHistTime(idB), med(tits(idA)), med(tits(idB))));
+}
+function pelHist(team) {
+  return db.matches.filter(m => m.status === 'finished').map(m => { const sc = scoreOf(m); return team === 'A' ? { gf: sc.A, ga: sc.B } : { gf: sc.B, ga: sc.A }; });
+}
+function pelPrevCard() {
+  const med = team => { const m = cur() || lastMatch(); return mediaDe((startersOf(m, team) || []).map(k => notaDe(k).media).filter(v => v != null)); };
+  return prevHtml(teamOf('A'), teamOf('B'), prevCalc(pelHist('A'), pelHist('B'), med('A'), med('B')));
+}
+
+/* ---- Histórico de desempenho do jogador ---- */
+function histJogador(pid) {
+  const out = [];
+  db.matches.forEach(m => {
+    if (m.status !== 'finished' || !m.roster || !(m.roster.A.includes(pid) || m.roster.B.includes(pid))) return;
+    const ms = matchStats(m, pid), sc = scoreOf(m), lado = m.roster.A.includes(pid) ? 'A' : 'B';
+    out.push({ t: m.createdAt || 0, tipo: 'Pelada', rot: teamOf(lado) + ' ' + (lado === 'A' ? sc.A + ' x ' + sc.B : sc.B + ' x ' + sc.A), g: ms.gols, a: ms.ass, am: ms.am, ve: ms.ve, nota: m.techRatings && m.techRatings[pid] != null ? m.techRatings[pid] / 10 : null });
+  });
+  db.ic.teams.forEach(t => t.players.forEach(x => {
+    if (x.pid !== pid) return;
+    db.ic.matches.forEach(m => {
+      if (m.status !== 'fim' || (m.a !== t.id && m.b !== t.id)) return;
+      const st = icStats(m, x.id), [ga, gb] = icScore(m, { a: m.a, b: m.b }), meu = m.a === t.id;
+      out.push({ t: m.fimAt || 0, tipo: 'Interclasse', rot: t.nome + ' ' + (meu ? ga + ' x ' + gb : gb + ' x ' + ga), g: st.g, a: st.a, am: st.am, ve: st.ve, nota: m.notas && m.notas[pid] != null ? +m.notas[pid] : null });
+    });
+  }));
+  return out.sort((x, y) => x.t - y.t);
+}
+function histHtml(pid, mostraNota, max) {
+  const h = histJogador(pid);
+  if (!h.length) return '<div class="card"><h3>Histórico</h3><p class="muted">Ainda sem partidas encerradas.</p></div>';
+  const tot = h.reduce((s, x) => ({ g: s.g + x.g, a: s.a + x.a }), { g: 0, a: 0 });
+  const ns = h.map(x => x.nota).filter(v => v != null);
+  let spark = '';
+  if (mostraNota && ns.length >= 2) {
+    const W = 220, H = 44, pts = ns.map((v, i) => `${Math.round(i * W / (ns.length - 1))},${Math.round(H - v / 10 * H)}`).join(' ');
+    spark = `<svg viewBox="0 0 ${W} ${H}" class="spark" aria-label="Evolução da nota"><polyline fill="none" stroke="var(--neon)" stroke-width="3" points="${pts}"/></svg><p class="muted">Evolução da nota nas últimas partidas.</p>`;
+  }
+  const lin = h.slice(-(max || 5)).reverse().map(x => `<div class="row between hist-l"><span>${esc(x.tipo)} · ${esc(x.rot)}</span><span class="muted">${x.g}G ${x.a}A${x.am ? ' ' + x.am + '🟨' : ''}${x.ve ? ' ' + x.ve + '🟥' : ''}${mostraNota && x.nota != null ? ' · <b>' + nTxt(x.nota) + '</b>' : ''}</span></div>`).join('');
+  return `<div class="card"><h3>Histórico</h3><p class="muted">${h.length} partida(s) · ${tot.g} gol(s) · ${tot.a} assistência(s)</p>${spark}${lin}</div>`;
+}
+
+/* ---- Relatório da partida ---- */
+function icRelatorio(m, node) {
+  const [ga, gb] = icScore(m, node), jog = icJogadoresDoJogo(m, node);
+  const nm = id => { const p = jog.find(x => x.id === id); return p ? p.nome : '?'; };
+  const gols = m.events.filter(e => e.type === 'gol' && !e.anulado).map(e => `<div class="row between"><span>${Math.floor(e.at / 60000)}' ${esc(nm(e.player))}${e.assist ? ' <small class="muted">(assist. ' + esc(nm(e.assist)) + ')</small>' : ''}</span><small class="muted">${esc(icNome(e.team))}</small></div>`).join('') || '<p class="muted">Sem gols.</p>';
+  const cart = m.events.filter(e => e.type === 'am' || e.type === 've').map(e => `<div class="row between"><span>${e.type === 'am' ? '🟨' : '🟥'} ${Math.floor(e.at / 60000)}' ${esc(nm(e.player))}</span></div>`).join('');
+  const votos = db.ic.votes[m.id] || {}, cont = {}; Object.values(votos).forEach(pid => { cont[pid] = (cont[pid] || 0) + 1; });
+  const sc = jog.map(p => { const st = icStats(m, p.id), k = p.pid || p.id; return { p, v: (cont[p.id] || 0) * 3 + st.g * 2 + st.a + (m.notas && m.notas[k] != null && notaVisivel(k) ? m.notas[k] / 10 : 0) }; }).filter(x => x.v > 0).sort((x, y) => y.v - x.v)[0];
+  const venc = icVencedor(node);
+  return `<div class="card rel"><h3>Relatório da partida</h3>
+    <div class="ic-placar"><div><small>${esc(icNome(node.a))}</small><b>${ga}</b></div><div><small>${venc ? 'Vencedor' : 'Empate'}</small><div class="neon"><b>${venc ? esc(icNome(venc)) : '—'}</b></div></div><div><small>${esc(icNome(node.b))}</small><b>${gb}</b></div></div>
+    <h4>Gols e assistências</h4>${gols}${cart ? '<h4>Cartões</h4>' + cart : ''}
+    <h4>Craque da partida</h4><p>${sc ? `<b class="neon">${esc(sc.p.nome)}</b> <small class="muted">${esc(sc.p.time)}</small>` : '<span class="muted">Sem craque definido.</span>'}</p></div>`;
+}
+function pelRelatorios() {
+  const fim = db.matches.filter(m => m.status === 'finished').reverse();
+  if (!fim.length) return '<p class="muted">Os relatórios aparecem quando uma partida termina.</p>';
+  return fim.map((m, i) => {
+    const sc = scoreOf(m), gols = (m.events || []).filter(e => e.tipo === 'goal');
+    const cart = (m.events || []).filter(e => e.tipo === 'yellow' || e.tipo === 'red');
+    const pts = {}; gols.forEach(e => { pts[e.jog] = (pts[e.jog] || 0) + 2; if (e.ass) pts[e.ass] = (pts[e.ass] || 0) + 1; });
+    const top = Object.entries(pts).sort((x, y) => y[1] - x[1])[0];
+    const dt = m.info && m.info.date ? ' · ' + esc(String(m.info.date).replace('T', ' ')) : '';
+    return `<details class="banco" ${i === 0 ? 'open' : ''}><summary>${esc(teamOf('A'))} ${sc.A} x ${sc.B} ${esc(teamOf('B'))}${dt}</summary>
+      ${gols.map(e => `<div class="row between"><span>${e.min}' ${esc(nameOf(e.jog))}${e.ass ? ' <small class="muted">(assist. ' + esc(nameOf(e.ass)) + ')</small>' : ''}</span><small class="muted">${esc(teamOf(e.team))}</small></div>`).join('') || '<p class="muted">Sem gols.</p>'}
+      ${cart.map(e => `<div>${e.tipo === 'yellow' ? '🟨' : '🟥'} ${e.min}' ${esc(nameOf(e.jog))}</div>`).join('')}
+      <p><b>Craque:</b> ${top ? '<span class="neon">' + esc(nameOf(top[0])) + '</span>' : '<span class="muted">sem craque definido</span>'}</p></details>`;
+  }).join('');
+}
+
+/* ---- Agenda das peladas (o árbitro marca; todo mundo vê) ---- */
+function agItemHtml(x, ed) {
+  const m = cur(), ao = m && m.status === 'live';
+  return `<div class="row between" style="gap:8px;margin:6px 0"><span><b>${esc(teamOf('A'))} x ${esc(teamOf('B'))}</b><br><small class="muted">${esc(String(x.quando || '').replace('T', ' às '))}${x.local ? ' · ' + esc(x.local) : ''}</small></span>${ed ? `<button class="btn-danger" data-agdel="${x.id}">Apagar</button>` : (ao ? '<a class="btn-small" href="#/inicio">Ver ao vivo</a>' : '')}</div>`;
+}
+function renderAgArb() {
+  const el = $('agList'); if (!el) return;
+  const l = (db.ic.agenda || []).slice().sort((x, y) => (x.quando || '').localeCompare(y.quando || ''));
+  el.innerHTML = l.map(x => agItemHtml(x, true)).join('') || '<p class="muted">Nenhuma pelada marcada.</p>';
+}
+function renderHomeExtras() {
+  const ag = $('agendaHome'), rl = $('relHome'); if (!ag || !rl) return;
+  if (estadoBanco !== 'ok') { ag.innerHTML = ''; rl.innerHTML = ''; return; }
+  const l = (db.ic.agenda || []).slice().sort((x, y) => (x.quando || '').localeCompare(y.quando || '')).slice(0, 4);
+  ag.innerHTML = `<h3>Próximas peladas</h3>${l.map(x => agItemHtml(x, false)).join('') || '<p class="muted">Nenhuma pelada marcada. O árbitro marca na aba Árbitro.</p>'}${pelPrevCard().replace('class="card prev"', 'class="prev"')}`;
+  rl.innerHTML = `<h3>Relatórios das partidas</h3>${pelRelatorios()}`;
+}
+document.addEventListener('click', e => {
+  if (e.target && e.target.id === 'btnAgAdd') {
+    const q = $('agQuando').value; if (!q) return toast('Escolha a data e o horário.', 'bad');
+    db.ic.agenda = (db.ic.agenda || []).concat([{ id: novoId('g'), quando: q, local: $('agLocal').value.trim().slice(0, 40) }]);
+    $('agQuando').value = ''; $('agLocal').value = ''; save(); toast('Pelada marcada na agenda.', 'ok');
+  }
+  const d = e.target.closest && e.target.closest('[data-agdel]');
+  if (d) { db.ic.agenda = (db.ic.agenda || []).filter(x => x.id !== d.dataset.agdel); save(); }
+});
+
+/* ---- Questionário rápido: o site calcula a nota (todas as perguntas valem o mesmo; a nota sai em percentual) ---- */
+const Q_LINHA = ['Correu e se dedicou o jogo todo?', 'Acertou bons passes?', 'Ajudou a marcar e recuperar a bola?', 'Criou chances ou finalizou bem?', 'Tomou boas decisões com a bola?', 'Dominou e conduziu bem a bola?', 'Ficou bem posicionado?', 'Ajudou os colegas do time?', 'Manteve a calma e respeitou todo mundo?', 'Jogou limpo (sem faltas desnecessárias)?', 'Manteve o nível o jogo inteiro?', 'Fez diferença no jogo?'];
+const Q_GOL = ['Fez defesas importantes?', 'Saiu bem do gol quando precisou?', 'Foi seguro nas bolas altas?', 'Posicionou-se bem no gol?', 'Comandou e orientou a defesa?', 'Distribuiu bem a bola (mãos ou pés)?', 'Reagiu rápido nos chutes?', 'Foi firme nos lances de 1 contra 1?'];
+const Q_COMUM = ['Correu e se dedicou o jogo todo?', 'Manteve a calma e respeitou todo mundo?', 'Jogou limpo (sem faltas desnecessárias)?', 'Ajudou os colegas do time?'];
+function questSorteio(gk) {
+  const pool = (gk ? Q_GOL.concat(Q_COMUM) : Q_LINHA).slice();
+  for (let i = pool.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [pool[i], pool[k]] = [pool[k], pool[i]]; }
+  return pool.slice(0, 6);
+}
+function questNota(resp, st) {
+  const base = resp.length ? 10 * resp.reduce((a, b) => a + b, 0) / resp.length : 0;
+  const bonus = Math.min(1, st.g * 0.3) + Math.min(0.6, st.a * 0.2) - st.am * 0.3 - st.ve * 1.5;
+  return Math.max(0, Math.min(10, Math.round((base + bonus) * 2) / 2));
+}
+function questModal(nome, gk, st, onUse) {
+  const qs = questSorteio(gk);
+  const lin = qs.map((q, i) => `<div class="quest-q"><p>${i + 1}. ${esc(q)}</p><div class="row" style="gap:6px">${[['Foi bem', 1], ['Mais ou menos', 0.5], ['Foi mal', 0]].map(([l, v]) => `<label class="quest-op"><input type="radio" name="q${i}" value="${v}"><span>${l}</span></label>`).join('')}</div></div>`).join('');
+  openModal(`<div class="quest"><h3>Questionário: ${esc(nome)}</h3><label class="row" style="gap:8px"><input type="checkbox" id="qGk" style="width:auto" ${gk ? 'checked' : ''}> É goleiro</label>${lin}
+    <p class="muted">Gols, assistências e cartões do jogo entram no cálculo.</p><div id="qRes"></div>
+    <div class="row wrap"><button class="btn" type="button" id="qCalc">Calcular nota</button><button class="btn-ghost" type="button" id="qX">Cancelar</button></div></div>`);
+  $('qX').onclick = () => closeModal();
+  $('qGk').onchange = () => questModal(nome, $('qGk').checked, st, onUse);
+  $('qCalc').onclick = () => {
+    const resp = qs.map((q, i) => { const r = document.querySelector(`input[name=q${i}]:checked`); return r ? +r.value : null; });
+    if (resp.some(v => v == null)) return toast('Responda todas as perguntas.', 'bad');
+    const n = questNota(resp, st);
+    $('qRes').innerHTML = `<p>Nota calculada: <b class="neon" style="font-size:22px">${nTxt(n)}</b></p><button class="btn" type="button" id="qUse">Usar esta nota</button>`;
+    $('qUse').onclick = () => { closeModal(); onUse(n); };
+  };
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-quest]'); if (!b) return;
+  const key = b.dataset.quest;
+  if (b.dataset.qpel) {                                  /* pelada: nota do técnico (0 a 100) */
+    const lf = lastFinished(); if (!lf) return;
+    const p = findP(key), st = matchStats(lf, key);
+    questModal(p ? dname(p) : 'Jogador', !!(p && p.pos === 'Goleiro'), { g: st.gols, a: st.ass, am: st.am, ve: st.ve }, n => { lf.techRatings = lf.techRatings || {}; lf.techRatings[key] = Math.round(n * 10); save(); drawRatings(b.dataset.qpel); });
+    return;
+  }
+  const m = icMatch(icSel); if (!m) return;
+  const st = icStats(m, b.dataset.qid), per = achaPessoa(key);
+  questModal(b.dataset.qnome, !!(per && per.pos === 'Goleiro'), st, n => { icNotaDraft[key] = String(n); renderInterclasse(); });
+});
+
+/* ===================== v12: capitão (perfil, conquistas, elenco), jogos por modalidade, recompensas ===================== */
+ACH.push({ id: 'timeok', nome: 'Time formado', desc: 'Seu time montou o elenco completo (recompensa de todos do time)', ic: 'trofeu', meta: 1, val: (a, p) => db.ic.teams.some(t => t.mod !== 'pingpong' && t.players.some(x => x.pid === p.id) && t.players.length >= icMin(t)) ? 1 : 0 });
+ICACH_IDS.push('timeok');
+function icStatsTime(t) {
+  const r = { j: 0, v: 0, e: 0, d: 0, gp: 0, gc: 0, g: 0, a: 0, am: 0, ve: 0, pts: 0, serie: [], res: [] };
+  const ms = db.ic.matches.filter(m => m.status === 'fim' && (m.a === t.id || m.b === t.id)).sort((x, y) => (x.fimAt || 0) - (y.fimAt || 0));
+  let acc = 0;
+  ms.forEach(m => {
+    const [a, b] = icScore(m, { a: m.a, b: m.b }), gf = m.a === t.id ? a : b, ga = m.a === t.id ? b : a;
+    r.j++; r.gp += gf; r.gc += ga;
+    const k = gf > ga ? 'v' : gf < ga ? 'd' : 'e'; r[k]++; r.res.push(k);
+    acc += k === 'v' ? 3 : k === 'e' ? 1 : 0; r.serie.push(acc);
+    (m.events || []).forEach(e => { if (e.team !== t.id || e.anulado) return; if (e.type === 'gol') { r.g++; if (e.assist) r.a++; } if (e.type === 'am') r.am++; if (e.type === 've') r.ve++; });
+  });
+  r.pts = acc; return r;
+}
+function capConquistas(t, st) {
+  const l = [
+    { nome: 'Capitão de turma', desc: 'Entrar no site como capitão ou professor', ok: true, ic: 'tec' },
+    { nome: 'Time formado', desc: `Montar o elenco completo (mínimo ${t ? icMin(t) : 5} jogadores). Todo o time ganha também!`, ok: !!t && t.players.length >= icMin(t), ic: 'trofeu' },
+    { nome: 'Elenco com foto', desc: 'Colocar a foto do elenco', ok: !!t && !!(t.photo || t.fotoV), ic: 'star' },
+    { nome: 'Estreia do time', desc: 'Jogar a primeira partida', ok: st.j >= 1, ic: 'jog' },
+    { nome: 'Primeira vitória', desc: 'Ganhar um jogo', ok: st.v >= 1, ic: 'trofeu' },
+    { nome: 'Time vencedor', desc: 'Ganhar 5 jogos', ok: st.v >= 5, ic: 'trofeu' },
+    { nome: 'Artilheiros', desc: 'O time marcar 10 gols no total', ok: st.gp >= 10, ic: 'gol' }
+  ];
+  return l;
+}
+let capTab = 'perfil';
+function capTimes(rec) {
+  const key = turmaKey(rec);
+  return db.ic.teams.filter(t => t.turmaKey === key || (t.device && t.device === rec.device));
+}
+function capProgresso(st) {
+  if (!st.j) return { txt: 'Sem jogos ainda', cls: 'muted' };
+  const ult = st.res.slice(-3).map(k => k === 'v' ? 3 : k === 'e' ? 1 : 0), mu = ult.reduce((x, y) => x + y, 0) / ult.length, mg = st.pts / st.j;
+  return mu >= mg + 0.3 ? { txt: 'Em alta 📈', cls: 'neon' } : mu <= mg - 0.3 ? { txt: 'Em baixa 📉', cls: 'muted' } : { txt: 'Estável ➡️', cls: 'muted' };
+}
+function capElencoHtml(t) {
+  const st = icStatsTime(t), pr = capProgresso(st), foto = t.photo;
+  let spark = '';
+  if (st.serie.length >= 2) { const W = 260, H = 60, mx = Math.max(3, st.serie[st.serie.length - 1]), pts = st.serie.map((v, i) => `${Math.round(i * W / (st.serie.length - 1))},${Math.round(H - v / mx * H)}`).join(' '); spark = `<svg viewBox="0 0 ${W} ${H}" class="spark" aria-label="Pontos ao longo dos jogos"><polyline fill="none" stroke="var(--neon)" stroke-width="3" points="${pts}"/></svg>`; }
+  const fotoBox = foto ? `<img class="elenco-foto" src="${foto}" alt="Foto do elenco ${esc(t.nome)}">` : `<div class="elenco-foto vazio">${t.semFoto ? 'Sem foto do elenco' : 'Ainda sem foto do elenco'}</div>`;
+  return `<div class="card"><h3>${esc(t.nome)} <small class="muted">${esc(icModTxt(t))}</small></h3>${fotoBox}
+    <div class="row wrap" style="gap:8px;margin:8px 0"><button class="btn-small" type="button" data-capfoto="${t.id}">${foto ? 'Trocar foto do elenco' : 'Colocar foto do elenco'}</button>${foto ? `<button class="btn-ghost" type="button" data-capfotox="${t.id}">Tirar foto</button>` : ''}${!foto && !t.semFoto ? `<button class="btn-ghost" type="button" data-capsem="${t.id}">Prefiro sem foto</button>` : ''}</div>
+    <div class="counts cap-counts">
+      <div class="count"><b>${st.j}</b><span>Jogos</span></div><div class="count"><b>${st.v}</b><span>Vitórias</span></div><div class="count"><b>${st.e}</b><span>Empates</span></div><div class="count"><b>${st.d}</b><span>Derrotas</span></div>
+      <div class="count"><b>${st.g}</b><span>Gols</span></div><div class="count"><b>${st.a}</b><span>Assist.</span></div><div class="count"><b>${st.am}</b><span>Amarelos</span></div><div class="count"><b>${st.ve}</b><span>Vermelhos</span></div></div>
+    <h4>Progresso do time: <span class="${pr.cls}">${pr.txt}</span></h4>${spark}
+    <div class="res-pills">${st.res.map(k => `<i class="rp ${k}">${k === 'v' ? 'V' : k === 'e' ? 'E' : 'D'}</i>`).join('') || '<p class="muted">Os resultados aparecem aqui depois dos jogos.</p>'}</div>
+    <h4>Elenco (${t.players.length})</h4><div>${t.players.map(p => `<span class="chip">${p.cap ? '<b class="neon">C</b> ' : ''}${esc(p.nome)}</span>`).join(' ') || '<p class="muted">Nenhum jogador ainda.</p>'}</div></div>`;
+}
+function renderCapPanel() {
+  const box = $('capPanel'); if (!box) return;
+  const r = me();
+  if (!r || r.role !== 'tecnico') { box.innerHTML = ''; return; }
+  const rec = r.rec, ts = capTimes(rec), papel = papelTec(rec);
+  const tabs = [['perfil', 'Perfil'], ['conq', 'Conquistas'], ['elenco', 'Elenco']];
+  let corpo = '';
+  if (capTab === 'perfil') {
+    const tot = ts.reduce((s, t) => s + t.players.length, 0);
+    corpo = `<div class="card"><h3>${esc(rec.name)}</h3><p class="muted">${esc(papel)} da ${esc(turmaTxt(rec))}</p>
+      <div class="counts cap-counts"><div class="count"><b>${ts.length}</b><span>Times</span></div><div class="count"><b>${tot}</b><span>Jogadores</span></div><div class="count"><b>${ts.reduce((s, t) => s + icStatsTime(t).v, 0)}</b><span>Vitórias</span></div><div class="count"><b>${ts.reduce((s, t) => s + icStatsTime(t).j, 0)}</b><span>Jogos</span></div></div>
+      <a class="btn" href="#/interclasse" style="margin-top:10px">Ir para o Interclasse</a></div>`;
+  } else if (capTab === 'conq') {
+    corpo = (ts.length ? ts : [null]).map(t => { const st = t ? icStatsTime(t) : icStatsTime({ id: '-' }); const l = capConquistas(t, st); return `<div class="card"><h3>${t ? esc(t.nome) : 'Conquistas'} · ${l.filter(x => x.ok).length} de ${l.length}</h3>
+      <div class="ach-grid">${l.map(x => `<div class="ach ${x.ok ? 'on' : 'lock'}"><span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span><div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small>${x.ok ? '<small class="neon">Desbloqueada</small>' : ''}</div></div>`).join('')}</div></div>`; }).join('');
+  } else {
+    corpo = ts.map(capElencoHtml).join('') || '<div class="card"><p class="muted">Você ainda não tem time. Cadastre um na aba Times do Interclasse.</p></div>';
+  }
+  box.innerHTML = `<div class="ptabs">${tabs.map(([k, l]) => `<button data-captab="${k}" class="${capTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${corpo}`;
+}
+document.addEventListener('click', async e => {
+  const tb = e.target.closest && e.target.closest('[data-captab]');
+  if (tb) { capTab = tb.dataset.captab; return renderCapPanel(); }
+  const f = e.target.closest && e.target.closest('[data-capfoto]');
+  if (f) { capFotoAlvo = f.dataset.capfoto; return $('capFotoIn').click(); }
+  const x = e.target.closest && e.target.closest('[data-capfotox]');
+  if (x) { tiraFoto(x.dataset.capfotox); toast('Foto do elenco removida.', 'ok'); renderCapPanel(); return; }
+  const sm = e.target.closest && e.target.closest('[data-capsem]');
+  if (sm) { const t = icTeam(sm.dataset.capsem); if (t) { t.semFoto = true; save(); renderCapPanel(); } }
+});
+let capFotoAlvo = null;
+document.addEventListener('change', async e => {
+  if (!e.target || e.target.id !== 'capFotoIn') return;
+  const fl = e.target.files[0]; e.target.value = ''; if (!fl || !capFotoAlvo) return;
+  const t = icTeam(capFotoAlvo); if (!t) return;
+  const r = await photoEditor(fl); if (!r) return;
+  delete t.semFoto; defineFoto(t.id, r); toast('Foto do elenco atualizada!', 'ok'); renderCapPanel();
+});
+
+/* ---- Jogos do jogador (por modalidade) ---- */
+function meusJogosHtml(p) {
+  const meus = db.ic.teams.filter(t => t.players.some(x => x.pid === p.id)).map(t => t.id);
+  const nodes = icTorList().flatMap(tor => { const c = icChave(tor.id); return c ? Object.values(c.byId) : []; }).filter(n => n.a && n.b && !n.bye && (meus.includes(n.a) || meus.includes(n.b)));
+  const key = n => ((n.m && n.m.data) || '9999-99-99') + ' ' + ((n.m && n.m.hora) || '99:99');
+  const linha = n => { const [a, b] = icScore(n.m, n), st = !n.m || n.m.status === 'agendado' ? 'Agendado' + icQuando(n.m) : n.m.status === 'fim' ? 'Encerrado' : 'Ao vivo';
+    return `<div class="row between" style="gap:8px;margin:6px 0"><span><b>${esc(icNome(n.a))}</b> x <b>${esc(icNome(n.b))}</b><br><small class="muted">${esc(icTorRot(n.tor))} · ${st}</small></span><b>${n.m && n.m.status !== 'agendado' ? a + ' x ' + b : ''}</b></div>`; };
+  const vivos = nodes.filter(n => n.m && icEmJogo(n.m)), prox = nodes.filter(n => !n.m || n.m.status === 'agendado').sort((x, y) => key(x).localeCompare(key(y))), fim = nodes.filter(n => n.m && n.m.status === 'fim');
+  const modTor = { campo: 'Futebol de campo', quadra: 'Futsal (quadra)', volei: 'Vôlei', pingpong: 'Ping-pong' };
+  const tors = icTorList().filter(t => (p.mods || []).includes(modTor[t.mod]) && (t.gen === 'misto' || (t.gen === 'fem' ? p.sexo === 'F' : p.sexo !== 'F')));
+  const box = (t, l, v) => `<div class="card"><h3>${t}</h3>${l.length ? l.map(linha).join('') : `<p class="muted">${v}</p>`}</div>`;
+  return (vivos.length ? box('Ao vivo agora', vivos, '') : '') + box('Próximos jogos', prox, 'Nenhum jogo marcado para os seus times.') + box('Jogos encerrados', fim, 'Ainda não jogou.') +
+    `<div class="card"><h3>Torneios para você</h3>${tors.map(t => `<span class="chip">${esc(icTorRot(t))}</span>`).join(' ') || '<p class="muted">Nenhum torneio das suas modalidades começou ainda.</p>'}<p class="muted" style="margin-top:8px">${p.sexo === 'F' ? 'Você vê os torneios femininos e mistos.' : 'Você vê os torneios masculinos e mistos.'}</p><a class="btn-small" href="#/interclasse">Abrir Interclasse</a></div>`;
+}
 
 route();
