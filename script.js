@@ -1,6 +1,7 @@
 import { MUSICAS } from './musicas.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getFirestore, doc, setDoc, getDoc, deleteDoc, updateDoc, deleteField, FieldPath, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, getDoc, deleteDoc, updateDoc, deleteField, FieldPath, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 
 /* ===================== FIREBASE ===================== */
 const firebaseConfig = {
@@ -12,14 +13,28 @@ const firebaseConfig = {
   appId: "1:249528555021:web:ed9440a947e09c77d6a744"
 };
 const fbApp = initializeApp(firebaseConfig);
-const fdb = getFirestore(fbApp);
+/* App Check: o Firebase só aceita pedidos que vêm do SEU site. Cole aqui a chave pública (site key) do reCAPTCHA v3.
+   Enquanto estiver vazio, o App Check fica desligado e o site funciona normal. A chave é pública, pode ficar no código. */
+const APPCHECK_SITE_KEY = '';
+if (APPCHECK_SITE_KEY) {
+  try {
+    const ac = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js');
+    ac.initializeAppCheck(fbApp, { provider: new ac.ReCaptchaV3Provider(APPCHECK_SITE_KEY), isTokenAutoRefreshEnabled: true });
+  } catch (e) { console.warn('App Check não iniciou', e); }
+}
+/* guarda os dados no aparelho: sem internet o site continua abrindo e as ações sobem quando a rede voltar */
+let fdb;
+try { fdb = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); } catch (e) { fdb = getFirestore(fbApp); }
+const fauth = getAuth(fbApp);
+const authPronta = signInAnonymously(fauth).catch(() => null);
 const STATE_REF = doc(fdb, 'jogorapido', 'state');
 
 /* ===================== CONFIGURAÇÃO ===================== */
-const PINS = { arbitro: ['JUIZ-Q7M4'] };      /* só o árbitro usa PIN; jogador e técnico se cadastram sem senha */
+/* O PIN do juiz NÃO fica no código: ele só existe nas regras do Firebase. O servidor decide quem é juiz. */
+const ADMK = 'jr_adm_t1';
 /* Turma = ano + sala. Cada turma só pode ter UM capitão/professor. */
 const ANOS = [['6F','6º ano'],['7F','7º ano'],['8F','8º ano'],['9F','9º ano'],['1M','1º ano médio'],['2M','2º ano médio'],['3M','3º ano médio']];
-const MODALIDADES = ['Futebol de campo','Futsal (quadra)','Vôlei','Basquete','Handebol','Ping-pong'];
+const MODALIDADES = ['Futebol de campo','Futsal (quadra)','Vôlei','Ping-pong'];
 const anoTxt = v => (ANOS.find(a => a[0] === v) || ['', ''])[1];
 const turmaTxt = x => x && x.ano ? anoTxt(x.ano) + (x.sala ? ' ' + x.sala : '') : '';
 const turmaKey = x => x.ano + '|' + String(x.sala || '').toUpperCase();
@@ -45,6 +60,8 @@ function temOfensa(texto) {
 }
 const POS = ['Goleiro','Zagueiro','Lateral direito','Lateral esquerdo','Volante','Meia',
              'Meia-atacante','Ponta esquerda','Ponta direita','Centroavante'];
+const tecRate = (m, pid) => { const r = db.ratings && db.ratings[m.id]; if (r && r[pid] != null) return r[pid]; return m.techRatings && m.techRatings[pid] != null ? m.techRatings[pid] : null; };
+function setTecRate(m, pid, v) { db.ratings = db.ratings || {}; db.ratings[m.id] = db.ratings[m.id] || {}; db.ratings[m.id][pid] = v; }
 const COMPAT = {
   'Goleiro': ['GOL'], 'Zagueiro': ['ZAG','LD','LE','VOL'], 'Lateral direito': ['LD','ZAG','LE'],
   'Lateral esquerdo': ['LE','ZAG','LD'], 'Volante': ['VOL','MEI','ZAG'], 'Meia': ['MEI','VOL','MAT'],
@@ -180,7 +197,7 @@ function compress(file) {
 let pendFoto = null, pendTec = null;
 /* Cada foto vira um documento próprio no banco (fotos/<id>), então não divide mais o 1 MB do jogo.
    Limite de 60 mil caracteres por foto (~45 KB): sobra bem dentro dos 1 MB que o Firestore aceita por documento. */
-const FOTO_MAX_CHARS = 60000;
+const FOTO_MAX_CHARS = 150000;
 
 /* Encolhe de metade em metade: sai bem mais nítido do que reduzir tudo de uma vez */
 function reduzirPara(src, maxLado) {
@@ -215,7 +232,7 @@ function afiar(ctx, lado, k) {
 }
 function jpegNitido(cv) {
   let url = '';
-  for (const lado of [384, 320, 288, 256, 224]) {
+  for (const lado of [512, 448, 384, 320, 256, 224]) {
     const c = document.createElement('canvas'); c.width = lado; c.height = lado;
     const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(cv, 0, 0, lado, lado);
     afiar(x, lado, 0.3);
@@ -300,6 +317,7 @@ function defaultDb() {
     comments: [],
     escMod: 'Campo',
     musica: { pausada: false, mudo: false },
+    ratings: {},
     ic: { teams: [], matches: [], votes: {}, chave: null, torneios: {}, insc: null, agenda: [] },
     tutorialDone: false
   };
@@ -553,15 +571,23 @@ function failAttempt() {
   if (s.n >= 5) { s.n = 0; s.until = Date.now() + 60000; }
   localStorage.setItem(ATTK, JSON.stringify(s));
 }
-function validPin(pin, lista) {
-  const l = lockSecs();
-  if (l) return `Muitas tentativas. Aguarde ${l}s.`;
-  if (!lista.includes(pin)) { failAttempt(); return 'PIN inválido para este perfil.'; }
-  if (db.pinsUsed[pin]) return 'Este PIN já foi usado em outro aparelho.';
-  localStorage.removeItem(ATTK);
-  return null;
+async function juizLogin(pin) {                 /* o servidor confere o PIN: gravar em admins/<meu id> só funciona com o PIN certo */
+  const l = lockSecs(); if (l) return `Muitas tentativas. Aguarde ${l}s.`;
+  pin = String(pin || '').trim().toUpperCase();
+  if (!pin) return 'Digite o PIN.';
+  try {
+    await authPronta;
+    const u = fauth.currentUser || (await signInAnonymously(fauth)).user;
+    await setDoc(doc(fdb, 'admins', u.uid), { pin });
+    localStorage.removeItem(ATTK); localStorage.setItem(ADMK, '1');
+    return null;
+  } catch (e) {
+    const c = (e && e.code) || '';
+    if (c === 'permission-denied') { failAttempt(); return 'PIN inválido.'; }
+    if (c.startsWith('auth/')) return 'O login do Firebase não está ligado. Veja o passo a passo da segurança.';
+    return 'Sem conexão. Tente de novo.';
+  }
 }
-
 /* ===================== ESCALAÇÃO ===================== */
 function curMod() { return db.escMod === 'Quadra' ? 'Quadra' : 'Campo'; }
 function slotsOf(f, mod) {
@@ -722,7 +748,7 @@ function statsOf(pid) {
     if (m.roster && (m.roster.A.includes(pid) || m.roster.B.includes(pid))) s.jogos++;
   });
   const tec = [];
-  db.matches.forEach(m => { if (m.techRatings && m.techRatings[pid] != null) tec.push(m.techRatings[pid]); });
+  db.matches.forEach(m => { const v = tecRate(m, pid); if (v != null) tec.push(v); });
   const vt = votosDe(pid);
   s.votos = vt.n;
   const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
@@ -797,7 +823,7 @@ const ACH = [
 ];
 function achievementsOf(p) {
   const a = aggs(p.id);
-  return ACH.map(x => { const v = x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
+  return ACH.filter(x => !x.soIc).map(x => { const v = x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
 }
 const trofeus = p => achievementsOf(p).filter(x => x.ok).length;
 const trophyTag = n => `<span class="trophy-count">${icon('trofeu')}<b>${n}</b></span>`;
@@ -1138,7 +1164,7 @@ function renderPerfil(rec) {
   if (estadoBanco === 'ok' && icPPGarante(p)) save();
   const s = statsOf(p.id);
   const ach = achievementsOf(p);
-  const nTrof = ach.filter(x => x.ok).length;
+  const premIc = icPremiosPorPid(p.id), nTrof = ach.filter(x => x.ok).length + premIc.length;
   const colegas = db.players.filter(x => x.team === p.team && x.id !== p.id);
   const m = cur() || lastMatch();
 
@@ -1189,7 +1215,7 @@ function renderPerfil(rec) {
   } else if (perfilTab === 'conquistas') {
     corpo = `
       <div class="card">
-        <h3>Conquistas · ${nTrof} de ${ach.length}</h3>
+        <h3>Conquistas · ${ach.filter(x => x.ok).length} de ${ach.length}</h3>
         <div class="ach-grid">${ach.map(x => `
           <div class="ach ${x.ok ? 'on' : 'lock'}">
             <span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span>
@@ -1199,7 +1225,8 @@ function renderPerfil(rec) {
             </div>
           </div>`).join('')}
         </div>
-      </div>`;
+      </div>
+      <div class="card"><h3>Troféus e medalhas do Interclasse · ${premIc.length}</h3>${premHtml(premIc)}</div>`;
   } else if (perfilTab === 'jogos') {
     corpo = meusJogosHtml(p);
   } else {
@@ -1440,7 +1467,7 @@ function drawRatings(team) {
   if (!lf) { $('tRatings').innerHTML = '<p class="muted">As notas aparecem depois que a partida terminar.</p>'; return; }
   const rows = rosterOf(lf, team).map(findP).filter(Boolean);
   $('tRatings').innerHTML = rows.map(p => {
-    const v = lf.techRatings && lf.techRatings[p.id] != null ? lf.techRatings[p.id] : 50;
+    const v = tecRate(lf, p.id) != null ? tecRate(lf, p.id) : 50;
     return `<div class="who" style="margin:8px 0">
       ${avatar(p, 'md')}
       <span style="width:100px;font-weight:700">${esc(dname(p))}</span>
@@ -1515,8 +1542,7 @@ function setupTecnicoEvents() {
     const pid = e.target.dataset.rate;
     if (!pid) return;
     const lf = lastFinished(); if (!lf) return;
-    lf.techRatings = lf.techRatings || {};
-    lf.techRatings[pid] = +e.target.value;
+    setTecRate(lf, pid, +e.target.value);
     e.target.nextElementSibling.textContent = e.target.value;
     save();
   };
@@ -1540,18 +1566,16 @@ function renderArbitro() {
   }
   $('formRef').classList.remove('hidden');
 }
-$('formRef').onsubmit = e => {
+$('formRef').onsubmit = async e => {
   e.preventDefault();
   if (me()) return toast('Este aparelho já tem cadastro.', 'bad');
-  if (db.ref) return toast('Já existe um árbitro cadastrado.', 'bad');
-  const pin = $('rPin').value.trim().toUpperCase();
-  const erro = validPin(pin, PINS.arbitro);
-  if (erro) return toast(erro, 'bad');
   const nome = $('rNome').value.trim();
   if (!nome) return toast('Informe seu nome.', 'bad');
-  const d = device();
-  db.ref = { pin, name: nome, device: d };
-  if (pin) db.pinsUsed[pin] = d;
+  const erro = await juizLogin($('rPin').value);
+  if (erro) return toast(erro, 'bad');
+  $('rPin').value = '';
+  localStorage.setItem(ICJUIZ, '1');               /* quem entra como juiz já vê e arruma o Interclasse */
+  db.ref = { name: nome, device: device() };      /* o PIN já foi aprovado pelo servidor; nada de PIN no banco */
   save();
   toast('Bem-vindo, árbitro!', 'ok');
 };
@@ -1863,14 +1887,8 @@ function editModal(id) {
   $('mClose').onclick = closeModal;
 }
 function drawSeguranca() {
-  const pins = Object.keys(db.pinsUsed);
-  $('segList').innerHTML = pins.length ? pins.map(pin => {
-    const p = db.players.find(x => x.pin === pin) || db.techs.find(x => x.pin === pin) || (db.ref && db.ref.pin === pin ? db.ref : null);
-    const quem = p ? (p.nick || p.name) : '—';
-    const papel = db.players.some(x => x.pin === pin) ? 'Jogador' : db.techs.some(x => x.pin === pin) ? 'Técnico' : 'Árbitro';
-    return `<div class="item"><span class="av sm">${esc(pin.slice(0, 2))}</span>
-      <div><b>${esc(pin)}</b><small>${papel} · ${esc(quem)}</small></div></div>`;
-  }).join('') : '<p class="muted">Nenhum PIN usado ainda.</p>';
+  $('segList').innerHTML = `<p class="muted">Árbitro: ${esc(db.ref ? db.ref.name : '—')}. O PIN do juiz fica protegido no servidor, não aparece no site.</p>`;
+  if (bkLista === null && souJuizAqui()) bkCarrega(); else bkDesenha();
 }
 function drawAll() {
   drawScore(); drawClock(); drawRosters(); drawFeed(); drawSeguranca(); drawMusica(); syncLive();
@@ -1931,6 +1949,131 @@ function resumo(m) {
   return `*JR — Súmula*\n${m.info.tipo}\n${data}\n${teamOf('A')} ${s.A} x ${s.B} ${teamOf('B')}\n\n` +
     `${linhas.join('\n') || 'Sem lances'}\n${m.notes ? '\n' + m.notes : ''}${m.link ? '\n' + m.link : ''}\n\n@jogorapido`;
 }
+
+/* ===================== CÓPIA DE SEGURANÇA (só o juiz) ===================== */
+const BKDIAS = 7;
+let bkLista = null, bkOcupado = false;
+const bkId = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const bkRef = id => doc(fdb, 'backups', id);
+const souJuizAqui = () => icJuiz() || !!(db.ref && db.ref.device === device());
+async function bkCarrega() {
+  if (!souJuizAqui()) return;
+  await authPronta;
+  const out = [];
+  for (let i = 0; i < BKDIAS + 2; i++) {
+    const d = new Date(); d.setDate(d.getDate() - i); const id = bkId(d);
+    try { const sn = await getDoc(bkRef(id)); if (sn.exists()) out.push({ id, at: sn.data().at || 0 }); } catch (e) { bkLista = bkLista || []; return; }
+  }
+  try { const sn = await getDoc(bkRef('antes')); if (sn.exists()) out.push({ id: 'antes', at: sn.data().at || 0 }); } catch (e) { /* sem cópia "antes" */ }
+  bkLista = out; bkDesenha();
+}
+async function bkFaz(manual) {
+  if (!souJuizAqui() || !remoto || remoto.v !== SCHEMA || bkOcupado) return false;
+  bkOcupado = true;
+  try {
+    await authPronta;
+    const id = bkId();
+    await setDoc(bkRef(id), { at: Date.now(), estado: JSON.parse(JSON.stringify(remoto)) });
+    localStorage.setItem('jr_bk_t1', id);
+    for (let i = BKDIAS; i < BKDIAS + 15; i++) { const d = new Date(); d.setDate(d.getDate() - i); deleteDoc(bkRef(bkId(d))).catch(() => {}); }
+    if (manual) toast('Cópia de segurança feita.', 'ok');
+    await bkCarrega(); return true;
+  } catch (e) { if (manual) toast('Não consegui salvar a cópia (só o juiz com PIN pode).', 'bad'); return false; }
+  finally { bkOcupado = false; }
+}
+function bkAuto() {                              /* o aparelho do juiz faz 1 cópia por dia, sozinho */
+  if (!souJuizAqui() || estadoBanco !== 'ok' || !remoto || remoto.v !== SCHEMA) return;
+  if (localStorage.getItem('jr_bk_t1') === bkId()) return;
+  bkFaz(false);
+}
+async function bkRestaura(id) {
+  if (!souJuizAqui()) return;
+  if (!confirm('Voltar o site para ' + (id === 'antes' ? 'o estado de antes da última restauração' : 'a cópia de ' + id.split('-').reverse().join('/')) + '? O que foi feito depois dela será perdido.')) return;
+  try {
+    const sn = await getDoc(bkRef(id)); if (!sn.exists()) return toast('Essa cópia não existe mais.', 'bad');
+    const estado = sn.data().estado;
+    if (remoto) await setDoc(bkRef('antes'), { at: Date.now(), estado: JSON.parse(JSON.stringify(remoto)) });   /* guarda o estado de agora, caso você se arrependa */
+    await setDoc(STATE_REF, estado);
+    bkCarrega();
+    toast('Site restaurado.', 'ok');
+  } catch (e) { toast('Não consegui restaurar. Só o juiz com PIN pode.', 'bad'); }
+}
+function bkHtml() {
+  if (!souJuizAqui()) return '';
+  const l = bkLista;
+  return `<div class="card" id="bkCard"><h3>Cópia de segurança</h3>
+    <p class="muted">O site guarda uma cópia por dia (últimos ${BKDIAS} dias). Só o juiz vê e restaura. Foto não entra na cópia.</p>
+    <div class="list">${l === null ? '<p class="muted">Carregando...</p>' : l.length ? l.slice(0, BKDIAS + 1).map(x => `<div class="row between" style="gap:8px;margin:6px 0"><span>${x.id === 'antes' ? 'Antes da última restauração' : esc(x.id.split('-').reverse().join('/'))} <small class="muted">${x.at ? new Date(x.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : ''}</small></span><button class="btn-ghost" data-bk="rest" data-d="${esc(x.id)}">Restaurar</button></div>`).join('') : '<p class="muted">Ainda não há cópias.</p>'}</div>
+    <div class="row" style="margin-top:8px"><button class="btn-small" data-bk="agora">Fazer cópia agora</button></div></div>`;
+}
+function bkDesenha() { document.querySelectorAll('.bk-slot').forEach(el => { el.innerHTML = bkHtml(); }); }
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-bk]'); if (!b) return;
+  if (b.dataset.bk === 'agora') bkFaz(true); else if (b.dataset.bk === 'rest') bkRestaura(b.dataset.d);
+});
+
+/* ===================== AVISOS DO INTERCLASSE (aparece no aparelho) ===================== */
+/* Funciona com o site aberto (mesmo em segundo plano, no computador). Aviso com o site FECHADO precisa de um servidor próprio. */
+const AVK = 'jr_av_t1', AVON = 'jr_av_on_t1';
+const avPode = () => 'Notification' in window;
+const avLigado = () => avPode() && Notification.permission === 'granted' && localStorage.getItem(AVON) !== '0';
+function avisa(titulo, corpo) {
+  showNotify(`<b>${esc(titulo)}</b> ${esc(corpo)}`);
+  try { if (navigator.vibrate) navigator.vibrate(120); } catch (e) { /* sem vibração */ }
+  if (!avLigado() || !document.hidden) return;
+  try { new Notification(titulo, { body: corpo, tag: 'jr-ic' }); } catch (e) { /* celular Android não aceita este tipo de aviso sem servidor */ }
+}
+function avMeusTimes() {
+  const ids = new Set(db.ic.teams.filter(t => t.device === device()).map(t => t.id));
+  const pf = icPerfil(); if (pf && pf.team) ids.add(pf.team);
+  return ids;
+}
+function avisoCheck() {
+  if (estadoBanco !== 'ok') return;
+  const agora = {}; (db.ic.matches || []).forEach(m => { agora[m.id] = m.status + '|' + (m.events || []).length; });
+  let antes = null; try { antes = JSON.parse(localStorage.getItem(AVK)); } catch (e) { antes = null; }
+  localStorage.setItem(AVK, JSON.stringify(agora));
+  if (!antes) return;                                      /* 1ª vez neste aparelho: só aprende o que já existe, sem avisar */
+  const meus = avMeusTimes();
+  (db.ic.matches || []).forEach(m => {
+    const k = agora[m.id]; if (antes[m.id] === k) return;
+    const [st0, n0] = (antes[m.id] || 'agendado|0').split('|'), n = (m.events || []).length;
+    const meu = meus.has(m.a) || meus.has(m.b), nome = id => (icTeam(id) || {}).nome || '?';
+    const sc = icScore(m, { a: m.a, b: m.b }), placar = `${nome(m.a)} ${sc[0]} x ${sc[1]} ${nome(m.b)}`;
+    if (m.status === 'fim' && st0 !== 'fim') return avisa('Fim de jogo', placar);
+    if (!meu) return;
+    if (st0 === 'agendado' && m.status === 'live') return avisa('Começou o jogo!', `${nome(m.a)} x ${nome(m.b)}`);
+    if (n > +n0) {
+      const e = m.events[n - 1];
+      if (e && e.type === 'gol') { const t = icTeam(e.team), p = t && t.players.find(x => x.id === e.player), ponto = ['volei', 'pingpong'].includes(t && t.mod); return avisa(ponto ? 'Ponto!' : 'GOL!', `${p ? p.nome + ' · ' : ''}${placar}`); }
+      if (e && (e.type === 'am' || e.type === 've')) { const t = icTeam(e.team), p = t && t.players.find(x => x.id === e.player); return avisa(e.type === 'am' ? 'Cartão amarelo' : 'Cartão vermelho', `${p ? p.nome : ''} (${nome(e.team)})`); }
+    }
+  });
+}
+function avHtml() {
+  if (!avPode()) return '';
+  const p = Notification.permission;
+  if (p === 'granted') return `<div class="row between" style="gap:8px;margin-top:10px"><small class="muted">${avLigado() ? '🔔 Avisos do Interclasse ligados neste aparelho (com o site aberto).' : '🔕 Avisos desligados.'}</small><button class="btn-ghost" data-av="${avLigado() ? 'off' : 'on'}">${avLigado() ? 'Desligar' : 'Ligar'}</button></div>`;
+  if (p === 'denied') return '<small class="muted" style="display:block;margin-top:10px">Os avisos estão bloqueados no navegador. Libere nas configurações do site.</small>';
+  return '<div class="row between" style="gap:8px;margin-top:10px"><small class="muted">Receber aviso de gol e fim de jogo do seu time?</small><button class="btn-small" data-av="pedir">Ativar avisos</button></div>';
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest && e.target.closest('[data-av]'); if (!b) return;
+  if (b.dataset.av === 'pedir') { try { const r = await Notification.requestPermission(); if (r === 'granted') { localStorage.setItem(AVON, '1'); toast('Avisos ligados.', 'ok'); } } catch (er) { toast('Este navegador não deixa ligar avisos.', 'bad'); } }
+  else localStorage.setItem(AVON, b.dataset.av === 'on' ? '1' : '0');
+  renderHomeExtras();
+});
+/* barra de "sem internet" */
+function netBar() {
+  let el = $('netBar');
+  if (!el) { el = document.createElement('div'); el.id = 'netBar'; el.className = 'net-bar hidden'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  const off = navigator.onLine === false;
+  el.textContent = 'Sem internet. O que você fizer fica salvo no aparelho e sobe quando a rede voltar.';
+  el.classList.toggle('hidden', !off);
+}
+window.addEventListener('online', () => { netBar(); toast('Internet de volta. Enviando o que ficou pendente.', 'ok'); });
+window.addEventListener('offline', netBar);
+document.addEventListener('DOMContentLoaded', netBar); netBar();
 
 /* ===================== NOTIFICAÇÕES DE LANCE ===================== */
 function notifyCheck() {
@@ -2360,6 +2503,8 @@ onSnapshot(STATE_REF, snap => {
   remoto = snap.exists() ? snap.data() : null;
   db = normalize(deBanco(remoto));
   hidrataFotos(); if (remoto) migraFotos();
+  setTimeout(bkAuto, 3000);
+  avisoCheck();
   const digitando = document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
   if (!digitando) route(false);
   notifyCheck();
@@ -2368,10 +2513,10 @@ onSnapshot(STATE_REF, snap => {
 }, () => { estadoBanco = 'erro'; toast('Não foi possível conectar ao banco.', 'bad'); mostraErroVeil('Sem conexão com o banco. Confira a internet.'); renderStatusCard(); });
 
 /* ===================== INTERCLASSE ===================== */
-/* Sem PIN: cada time é cadastrado pelo técnico (professor) neste aparelho; o juiz liga o "modo juiz" no próprio aparelho. */
+/* Sem PIN: cada time é cadastrado pelo técnico (professor) neste aparelho; o juiz entra pela página do árbitro (com o PIN) e já vê o Interclasse como juiz. */
 const ICJUIZ = 'jr_ic_juiz';
 let icSemAuto = false, icTab = 'chave', icSel = null, icTimer = null, icSig = '', icFotoAlvo = null;
-const icJuiz = () => localStorage.getItem(ICJUIZ) === '1';
+const icJuiz = () => localStorage.getItem(ICJUIZ) === '1' || !!(db.ref && db.ref.device === device());
 const icTeam = id => db.ic.teams.find(t => t.id === id);
 const icNome = id => { const t = icTeam(id); return t ? t.nome : 'A definir'; };
 const icMatch = id => db.ic.matches.find(m => m.id === id);
@@ -2406,7 +2551,28 @@ function icApito() {
   } catch (e) { /* sem som neste aparelho */ }
 }
 const icPodeEditar = t => icJuiz() || t.device === device();
+/* Vôlei e ping-pong: o placar é em SETS. Vôlei: set de 25 pontos (o 3º de 15); ping-pong: set de 11. Diferença de 2. Vence quem fizer 2 sets. */
+const icSetMod = node => { const t = icTeam(node && (node.a || node.b)); return t && (t.mod === 'volei' || t.mod === 'pingpong') ? t.mod : null; };
+function icSets(m, node, mod) {
+  mod = mod || icSetMod(node);
+  const r = { sets: [0, 0], hist: [], cur: [0, 0], done: false, alvo: 0 };
+  if (!mod) return r;
+  let pa = 0, pb = 0;
+  const alvoDo = n => mod === 'volei' ? (n === 2 ? 15 : 25) : 11;
+  ((m && m.events) || []).forEach(e => {
+    if (r.done || e.type !== 'gol' || e.anulado) return;
+    if (e.team === node.a) pa++; else if (e.team === node.b) pb++; else return;
+    const al = alvoDo(r.hist.length);
+    if ((pa >= al || pb >= al) && Math.abs(pa - pb) >= 2) {
+      r.hist.push([pa, pb]); if (pa > pb) r.sets[0]++; else r.sets[1]++; pa = 0; pb = 0;
+      if (r.sets[0] === 2 || r.sets[1] === 2) r.done = true;
+    }
+  });
+  r.cur = [pa, pb]; r.alvo = alvoDo(r.hist.length);
+  return r;
+}
 function icScore(m, node) {
+  const sm = icSetMod(node); if (sm) return icSets(m, node, sm).sets;
   let a = 0, b = 0;
   ((m && m.events) || []).forEach(e => { if (e.type === 'gol' && !e.anulado) { if (e.team === node.a) a++; else if (e.team === node.b) b++; } });
   return [a, b];
@@ -2554,13 +2720,13 @@ function icEventoTxt(e, m) {
 function renderInterclasse() {
   clearInterval(icTimer); icTimer = null;
   const root = $('icRoot'), j = icJuiz();
-  const tabs = [['chave', 'Torneio'], ['jogo', 'Jogo'], ['tabela', 'Tabela'], ['agenda', 'Agenda'], ['times', 'Times'], ['rank', 'Destaques']];
+  const tabs = [['chave', 'Torneio'], ['jogo', 'Jogo'], ['tabela', 'Tabela'], ['agenda', 'Agenda'], ['times', 'Times'], ['rank', 'Destaques'], ['trofeus', 'Troféus']];
   root.innerHTML = `<div class="row between wrap"><h2 style="margin:0">Interclasse</h2>
-    <button class="${j ? 'btn-small' : 'btn-ghost'}" data-ica="juiz">${j ? 'Modo juiz: ligado' : 'Sou o juiz'}</button></div>
+    ${j ? '<span class="btn-small" style="pointer-events:none">Juiz</span>' : ''}</div>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-ictab="${k}" class="${icTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="icBody" class="stack"></div>`;
   const body = $('icBody');
-  ({ chave: icViewChave, jogo: icViewJogo, tabela: icViewTabela, agenda: icViewAgenda, times: icViewTimes, rank: icViewRank })[icTab](body);
+  ({ chave: icViewChave, jogo: icViewJogo, tabela: icViewTabela, agenda: icViewAgenda, times: icViewTimes, rank: icViewRank, trofeus: icViewTrofeus })[icTab](body);
   root.onclick = icClick;
   $('icFoto').onchange = async () => {
     const f = $('icFoto').files[0]; $('icFoto').value = ''; if (!f || !icFotoAlvo) return;
@@ -2581,7 +2747,7 @@ function icAutoFim() {
   if (!icJuiz() || estadoBanco !== 'ok') return;
   let mudou = false;
   db.ic.matches.forEach(m => {
-    if (m.status !== 'live' || icElapsedRaw(m) < icLimite(m)) return;
+    if (m.status !== 'live' || icSetMod({ a: m.a, b: m.b }) || icElapsedRaw(m) < icLimite(m)) return;
     m.base = icLimite(m); m.t0 = null;
     if ((m.half || 1) === 1) { m.status = 'intervalo'; toast('Apito! Fim do 1º tempo.'); } else { m.status = 'fim'; m.fimAt = m.fimAt || Date.now(); toast('Apito final! Jogo encerrado.'); }
     const k = m.id + ':' + (m.half || 1); if (!icApitou[k]) { icApitou[k] = 1; icApito(); }
@@ -2624,8 +2790,9 @@ function icViewChave(el) {
     const op = ch.tor.chave.seeds.map(id => `<option value="${id}">${esc(icNome(id))}</option>`).join('');
     h += `<div class="card"><h3>Adicionar jogo</h3><div class="row wrap"><select id="icCA" style="flex:1">${op}</select><b>x</b><select id="icCB" style="flex:1">${op}</select></div><button class="btn-small" data-ica="addJogo" style="margin-top:10px">Adicionar jogo</button></div>`;
   }
-  if (j) h += '<button class="btn-danger" data-ica="refazer">Refazer o torneio (apaga os jogos)</button>';
+  if (j) h += '<div class="bk-slot"></div><button class="btn-danger" data-ica="refazer">Refazer o torneio (apaga os jogos)</button>';
   el.innerHTML = h;
+  if (j) { if (bkLista === null) bkCarrega(); else bkDesenha(); }
 }
 /* ---- Jogo ---- */
 /* time sem número na camisa: mostra nome + série (turma) */
@@ -2634,12 +2801,13 @@ const icBloq = () => { try { return JSON.parse(localStorage.getItem('jr_ic_bloq'
 /* ---- Conquistas do Interclasse: mesmas conquistas do jogador, calculadas pelos jogos da escola ---- */
 const ICACH_IDS = ['estreante', 'gol1', 'gols5', 'gols10', 'gols50', 'gols300', 'hat', 'poker', 'ass1', 'ass5', 'ass10', 'chuva', 'jogos5', 'jogos20', 'craque1', 'craque5', 'fair', 'popular'];
 function icAggs(pid) {
-  const a = { gols: 0, ass: 0, jogos: 0, maxG: 0, maxA: 0, clean: 0, semCartao: 0, craque: 0, votos: 0 };
-  const t = db.ic.teams.find(x => x.players.some(p => p.id === pid));
+  const a = { gols: 0, ass: 0, jogos: 0, maxG: 0, maxA: 0, clean: 0, semCartao: 0, craque: 0, votos: 0, pontos: 0, maxP: 0, vit: 0 };
+  const t = db.ic.teams.find(x => x.players.some(p => p.id === pid)), setm = !!t && (t.mod === 'volei' || t.mod === 'pingpong');
   db.ic.matches.forEach(m => {
     const st = icStats(m, pid);
-    a.gols += st.g; a.ass += st.a; a.maxG = Math.max(a.maxG, st.g); a.maxA = Math.max(a.maxA, st.a);
+    if (setm) { a.pontos += st.g; a.maxP = Math.max(a.maxP, st.g); } else { a.gols += st.g; a.ass += st.a; a.maxG = Math.max(a.maxG, st.g); a.maxA = Math.max(a.maxA, st.a); }
     if (m.status === 'fim' && t && (m.a === t.id || m.b === t.id)) {
+      const sc0 = icScore(m, { a: m.a, b: m.b }); if ((m.a === t.id ? sc0[0] - sc0[1] : sc0[1] - sc0[0]) > 0) a.vit++;
       a.jogos++; if (!st.am && !st.ve) a.semCartao++;
       const cont = {}; Object.values(db.ic.votes[m.id] || {}).forEach(x => { cont[x] = (cont[x] || 0) + 1; });
       const top = Object.entries(cont).sort((x, y) => y[1] - x[1])[0];
@@ -2650,12 +2818,13 @@ function icAggs(pid) {
   return a;
 }
 function icConquistas(p) {
-  const a = icAggs(p.id);
-  return ACH.filter(x => ICACH_IDS.includes(x.id)).map(x => { const v = x.id === 'popular' ? a.votos : x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
+  const a = icAggs(p.id), tm = db.ic.teams.find(x => x.players.some(q => q.id === p.id)), setm = !!tm && (tm.mod === 'volei' || tm.mod === 'pingpong');
+  return ACH.filter(x => ICACH_IDS.includes(x.id) && !(setm && ICBOLA.includes(x.id)) && !(x.mods && !(tm && x.mods.includes(tm.mod)))).map(x => { const v = x.id === 'popular' ? a.votos : x.val(a, p); return { ...x, v, ok: v >= x.meta }; });
 }
 function icModalConquistas(t, p) {
   const ach = icConquistas(p), n = ach.filter(x => x.ok).length;
   openModal(`<h3>${esc(p.nome)} <small class="muted">(${esc(t.nome)})</small></h3><h4>Conquistas do interclasse · ${n} de ${ach.length}</h4>
+    <h4>Troféus e medalhas</h4>${premHtml(icPremiosJog(p, t))}<h4>Conquistas</h4>
     <div class="ach-grid">${ach.map(x => `<div class="ach ${x.ok ? 'on' : 'lock'}"><span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span><div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small>${x.ok ? '<small class="neon">Desbloqueada</small>' : `<div class="bar"><i style="width:${Math.min(100, Math.round(x.v / x.meta * 100))}%"></i></div><small>${Math.min(x.v, x.meta)} / ${x.meta}</small>`}</div></div>`).join('')}</div>
     <div class="row" style="margin-top:10px"><button class="btn-ghost" type="button" id="icCqX">Fechar</button></div>`);
   $('icCqX').onclick = () => $('modal').close();
@@ -2692,10 +2861,14 @@ function icViewJogo(el) {
   }
   const m = node.m, status = m ? m.status : 'agendado', [ga, gb] = icScore(m, node);
   const nome = { agendado: 'Agendado', live: 'Ao vivo', paused: 'Pausado', intervalo: 'Intervalo', fim: 'Encerrado' }[status];
-  const tempoTxt = status === 'fim' ? 'Fim' : (m && m.half === 2 ? '2º tempo' : '1º tempo');
+  const tempoTxt = status === 'fim' ? 'Fim' : icSetMod(node) ? 'em sets' : (m && m.half === 2 ? '2º tempo' : '1º tempo');
   /* placar no meio, um time de cada lado */
   let h = `<div class="card"><div class="row between"><button class="btn-ghost" data-ica="voltar">← Jogos</button><span class="pill">${nome}${icQuando(m)}</span></div>
     <div class="ic-placar"><div><small>${esc(icNome(node.a))}</small><b>${ga}</b></div><div><div class="ic-clock" id="icClock">${icFmt(icElapsed(m))}</div><small>${tempoTxt}</small></div><div><small>${esc(icNome(node.b))}</small><b>${gb}</b></div></div>`;
+  if (icSetMod(node)) {
+    const sr = icSets(m, node);
+    h += `<div class="ic-sets"><small class="muted">Sets (${icSetMod(node) === 'volei' ? 'vôlei: 25 pontos, o 3º vai a 15' : 'ping-pong: 11 pontos'}, diferença de 2 · vence quem fizer 2 sets)</small><div class="row wrap" style="gap:8px;margin-top:6px">${sr.hist.map((x, i) => `<span class="pill">Set ${i + 1}: <b>${x[0]} x ${x[1]}</b></span>`).join('')}${sr.done ? '' : `<span class="pill neon-pill">Set ${sr.hist.length + 1} agora: <b>${sr.cur[0]} x ${sr.cur[1]}</b> <small>(vai a ${sr.alvo})</small></span>`}</div></div>`;
+  }
   if (j && status !== 'fim') {
     if (status === 'agendado') h += `<div class="row wrap" style="margin-top:10px">${[node.a, node.b].map(id => `<label style="flex:1;min-width:140px">${esc(icNome(id))} usa número na camisa?<select data-usanum="${id}"><option value="1" ${(icTeam(id) || {}).usaNum === false ? '' : 'selected'}>Sim</option><option value="0" ${(icTeam(id) || {}).usaNum === false ? 'selected' : ''}>Não (nome e série)</option></select></label>`).join('')}</div>
       <div class="row wrap" style="margin-top:10px"><label style="flex:1;min-width:120px">Minutos por tempo<input id="icDur" type="number" min="1" max="90" value="${(m && m.dur) || 20}"></label><label style="flex:1;min-width:120px">Data<input id="icData" type="date" value="${esc((m && m.data) || '')}"></label><label style="flex:1;min-width:120px">Horário<input id="icHora" maxlength="8" placeholder="09:00" value="${esc((m && m.hora) || '')}"></label></div>`;
@@ -2704,7 +2877,7 @@ function icViewJogo(el) {
       : `<button class="btn-small" data-ica="play">${status === 'agendado' ? 'Iniciar jogo' : 'Continuar'}</button>`}
       ${m && m.events.length ? '<button class="btn-ghost" data-ica="desfazer">Desfazer último</button>' : ''}
       <button class="btn-danger" data-ica="fim">Encerrar jogo</button></div>
-      <p class="muted">Toque na bola do jogador para marcar o gol (o site pergunta a assistência). Cartão amarelo/vermelho direto no nome. O apito toca sozinho no fim de cada tempo.</p>`;
+      <p class="muted">${icSetMod(node) ? 'Toque no jogador para marcar o ponto. O site fecha o set e o jogo sozinho.' : 'Toque na bola do jogador para marcar o gol (o site pergunta a assistência).'} Cartão amarelo/vermelho direto no nome. O apito toca sozinho no fim de cada tempo.</p>`;
   } else if (!j && status !== 'fim') h += '<p class="muted">O juiz controla o jogo. Esta tela atualiza sozinha.</p>';
   if (j && status === 'fim') {
     if (ga === gb && !icEhLiga(node) && !(m.pen === node.a || m.pen === node.b)) h += `<p class="muted">Empate. Quem venceu nos pênaltis?</p><div class="row wrap"><button class="btn-small" data-ica="pen" data-team="${node.a}">${esc(icNome(node.a))}</button><button class="btn-small" data-ica="pen" data-team="${node.b}">${esc(icNome(node.b))}</button></div>`;
@@ -2859,12 +3032,11 @@ function icViewRank(el) {
 }
 
 /* ---- Ações (cliques) ---- */
-function icClick(e) {
+async function icClick(e) {
   const tb = e.target.closest('[data-ictab]');
   if (tb) { icTab = tb.dataset.ictab; icSemAuto = false; renderInterclasse(); return; }
   const b = e.target.closest('[data-ica]'); if (!b) return;
   const a = b.dataset.ica, j = icJuiz();
-  if (a === 'juiz') { localStorage.setItem(ICJUIZ, j ? '0' : '1'); renderInterclasse(); toast(j ? 'Modo juiz desligado.' : 'Modo juiz ligado neste aparelho.'); return; }
   if (a === 'abrir') { icSemAuto = false; icSel = b.dataset.id; icTab = 'jogo'; renderInterclasse(); window.scrollTo(0, 0); return; }
   if (a === 'voltar') { icSel = null; icSemAuto = true; renderInterclasse(); return; }
   if (a === 'votar') {
@@ -2912,9 +3084,16 @@ function icClick(e) {
   if (a === 'desconf') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; t.conf = null; save(); return; }
   if (a === 'delJog') { const t = icTeam(b.dataset.id); if (!t || !icPodeEditar(t)) return; t.players = t.players.filter(p => p.id !== b.dataset.p); save(); return; }
   /* daqui pra baixo: só o juiz */
-  if (!j) return toast('Só o juiz pode fazer isso. Toque em "Sou o juiz".', 'bad');
+  if (!j) return toast('Só o juiz pode fazer isso. Entre como juiz na página do árbitro, com o PIN.', 'bad');
   if (a === 'inscAbre') { db.ic.insc = { ed: novoId('e'), aberta: true }; save(); toast('Inscrições abertas.', 'ok'); return; }
   if (a === 'inscFecha') { if (db.ic.insc) db.ic.insc.aberta = false; save(); return; }
+  if (a === 'premDar') {
+    if (!icJuiz()) return; const tor = icTor(b.dataset.tor), tp = $('premTipo') && $('premTipo').value, al = $('premAlvo') && $('premAlvo').value; if (!tor || !tp || !al) return toast('Escolha o prêmio e quem recebe.', 'bad');
+    const [k, tid, pid] = al.split(':'), id = novoId('pr');
+    if (Object.values(tor.premios || {}).some(x => x.tipo === tp && x.tid === tid && (x.pid || null) === (pid || null))) return toast('Essa pessoa já tem esse prêmio.', 'bad');
+    tor.premios = { ...(tor.premios || {}), [id]: { id, tipo: tp, tid, pid: pid || null, nota: ($('premNota') ? $('premNota').value.trim().slice(0, 80) : '') } }; save(); toast('Prêmio entregue!', 'ok'); return;
+  }
+  if (a === 'premDel') { if (!icJuiz()) return; const tor = icTor(b.dataset.tor); if (!tor || !tor.premios) return; const n = { ...tor.premios }; delete n[b.dataset.id]; tor.premios = n; save(); return; }
   if (a === 'torSel') { icNovo = false; icTid = b.dataset.id; icSel = null; renderInterclasse(); return; }
   if (a === 'torNovo') { icNovo = true; renderInterclasse(); return; }
   if (a === 'gerar') {
@@ -2954,7 +3133,17 @@ function icClick(e) {
   if (a === 'gol') return icModalGol(node, b.dataset.t, b.dataset.p);
   if (a === 'car') return icModalCartao(node, b.dataset.t, b.dataset.p, b.dataset.c);
 }
+function icPontoSet(node, tid, pid) {          /* vôlei/ping-pong: ponto direto, sem assistência; fecha o jogo quando alguém faz 2 sets */
+  const mm = icMatch(node.id) || icGarante(node);
+  if (mm.status === 'fim') return;
+  mm.events.push({ id: novoId('e'), type: 'gol', team: tid, player: pid, assist: null, at: icElapsed(mm), anulado: false });
+  const r = icSets(mm, { a: node.a, b: node.b });
+  if (r.done) { mm.base = icElapsed(mm); mm.status = 'fim'; mm.fimAt = mm.fimAt || Date.now(); mm.t0 = null; toast(`Fim de jogo! ${r.sets[0]} x ${r.sets[1]} em sets.`, 'ok'); }
+  else if (r.cur[0] === 0 && r.cur[1] === 0 && r.hist.length) toast(`Fim do set ${r.hist.length}: ${r.hist[r.hist.length - 1].join(' x ')}`, 'ok');
+  save();
+}
 function icModalGol(node, tid, pid) {
+  if (icSetMod(node)) return icPontoSet(node, tid, pid);
   const t = icTeam(tid), art = t && t.players.find(x => x.id === pid); if (!art) return;
   const m = icMatch(node.id), outros = t.players.filter(x => x.id !== pid);
   const grupo = (tit, lista) => lista.length ? `<small class="muted">${tit}</small><div class="ic-ass">${lista.map(p => `<button class="ic-as" data-as="${p.id}">${icAv(p)}<span>${icRot(p, t)}</span></button>`).join('')}</div>` : '';
@@ -3036,7 +3225,8 @@ function icPainelTorneio(el) {
     <div class="row wrap" style="margin-top:10px"><button class="btn-ghost" data-ica="${ab ? 'inscFecha' : 'inscAbre'}">${ab ? 'Fechar inscrições' : 'Abrir inscrições'}</button>
     <button class="btn" data-ica="gerar">Começar o torneio (sorteio)</button></div></div>`;
   else h += '<p class="muted">O juiz abre as inscrições e começa o torneio. Quando começar, o site sorteia os times sozinho.</p>';
-  el.innerHTML = h;
+  if (j) { h += '<div class="bk-slot"></div>'; if (bkLista === null) bkCarrega(); }
+  el.innerHTML = h; if (j) bkDesenha();
   if ($('icNMod')) {
     $('icNMod').onchange = () => { icNovoMod = $('icNMod').value; icNovoGen = icNovoMod === 'volei' || icNovoMod === 'pingpong' ? 'misto' : 'masc'; icNovoNome = ''; renderInterclasse(); };
     $('icNGen').onchange = () => { icNovoGen = $('icNGen').value; renderInterclasse(); };
@@ -3138,7 +3328,7 @@ function histJogador(pid) {
   db.matches.forEach(m => {
     if (m.status !== 'finished' || !m.roster || !(m.roster.A.includes(pid) || m.roster.B.includes(pid))) return;
     const ms = matchStats(m, pid), sc = scoreOf(m), lado = m.roster.A.includes(pid) ? 'A' : 'B';
-    out.push({ t: m.createdAt || 0, tipo: 'Pelada', rot: teamOf(lado) + ' ' + (lado === 'A' ? sc.A + ' x ' + sc.B : sc.B + ' x ' + sc.A), g: ms.gols, a: ms.ass, am: ms.am, ve: ms.ve, nota: m.techRatings && m.techRatings[pid] != null ? m.techRatings[pid] / 10 : null });
+    out.push({ t: m.createdAt || 0, tipo: 'Pelada', rot: teamOf(lado) + ' ' + (lado === 'A' ? sc.A + ' x ' + sc.B : sc.B + ' x ' + sc.A), g: ms.gols, a: ms.ass, am: ms.am, ve: ms.ve, nota: tecRate(m, pid) != null ? tecRate(m, pid) / 10 : null });
   });
   db.ic.teams.forEach(t => t.players.forEach(x => {
     if (x.pid !== pid) return;
@@ -3150,6 +3340,37 @@ function histJogador(pid) {
   }));
   return out.sort((x, y) => x.t - y.t);
 }
+/* ---- gráficos leves (SVG puro, sem biblioteca) ---- */
+let gSeq = 0;
+function gArea(vals, o) {                         /* linha com área, grade e pontos. o: {min,max,rot,fmt,h} */
+  const n = vals.length; if (n < 2) return '';
+  const W = 300, H = o.h || 110, pl = 26, pr = 10, pt = 14, pb = 18, id = 'ga' + (++gSeq);
+  const mn = o.min != null ? o.min : 0, mx = Math.max(o.max != null ? o.max : 1, ...vals, mn + 1);
+  const X = i => pl + i * (W - pl - pr) / (n - 1), Y = v => pt + (H - pt - pb) * (1 - (v - mn) / (mx - mn));
+  const pts = vals.map((v, i) => [X(i), Y(v)]);
+  const linha = pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+  const area = `${pl},${H - pb} ${linha} ${X(n - 1).toFixed(1)},${H - pb}`;
+  const grade = [0, .5, 1].map(k => { const v = mn + (mx - mn) * k, y = Y(v).toFixed(1); return `<line x1="${pl}" x2="${W - pr}" y1="${y}" y2="${y}" stroke="currentColor" stroke-opacity=".12"/><text x="${pl - 5}" y="${(+y + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity=".55">${Number.isInteger(v) ? v : v.toFixed(1)}</text>`; }).join('');
+  const fmt = o.fmt || (v => v);
+  const ult = pts[n - 1];
+  return `<svg viewBox="0 0 ${W} ${H}" class="grafico" role="img" aria-label="${esc(o.rot || 'Gráfico')}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--neon)" stop-opacity=".38"/><stop offset="1" stop-color="var(--neon)" stop-opacity="0"/></linearGradient></defs>${grade}
+    <polygon points="${area}" fill="url(#${id})"/><polyline points="${linha}" fill="none" stroke="var(--neon)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    ${pts.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === n - 1 ? 4.5 : 3}" fill="${i === n - 1 ? 'var(--neon)' : 'var(--card)'}" stroke="var(--neon)" stroke-width="2"/>`).join('')}
+    <text x="${Math.min(ult[0], W - 14).toFixed(1)}" y="${Math.max(ult[1] - 8, 9).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--neon)">${esc(String(fmt(vals[n - 1])))}</text>
+    <text x="${pl}" y="${H - 4}" font-size="9" fill="currentColor" fill-opacity=".55">1º jogo</text><text x="${W - pr}" y="${H - 4}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity=".55">último</text></svg>`;
+}
+function gRosca(v, e, d) {                        /* vitórias / empates / derrotas */
+  const t = v + e + d; if (!t) return '';
+  const R = 34, C = 2 * Math.PI * R; let off = 0;
+  const seg = (q, cor) => { if (!q) return ''; const len = C * q / t, r = `<circle cx="50" cy="50" r="${R}" fill="none" stroke="${cor}" stroke-width="13" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 50 50)"/>`; off += len; return r; };
+  return `<div class="rosca"><svg viewBox="0 0 100 100" role="img" aria-label="${v} vitórias, ${e} empates, ${d} derrotas"><circle cx="50" cy="50" r="${R}" fill="none" stroke="currentColor" stroke-opacity=".1" stroke-width="13"/>${seg(v, 'var(--neon)')}${seg(e, 'var(--amber)')}${seg(d, 'var(--red)')}<text x="50" y="49" text-anchor="middle" font-size="19" font-weight="800" fill="currentColor">${Math.round(100 * v / t)}%</text><text x="50" y="62" text-anchor="middle" font-size="8" fill="currentColor" fill-opacity=".6">vitórias</text></svg>
+    <ul class="rosca-leg"><li><i style="background:var(--neon)"></i>${v} vitória${v === 1 ? '' : 's'}</li><li><i style="background:var(--amber)"></i>${e} empate${e === 1 ? '' : 's'}</li><li><i style="background:var(--red)"></i>${d} derrota${d === 1 ? '' : 's'}</li></ul></div>`;
+}
+function gBarras(vals, rot) {                     /* barras simples por jogo */
+  const n = vals.length; if (!n || !vals.some(v => v > 0)) return '';
+  const W = 300, H = 70, mx = Math.max(1, ...vals), bw = Math.min(26, (W - 20) / n - 4);
+  return `<svg viewBox="0 0 ${W} ${H}" class="grafico" role="img" aria-label="${esc(rot)}">${vals.map((v, i) => { const h = Math.round((H - 22) * v / mx), x = 10 + i * ((W - 20) / n) + ((W - 20) / n - bw) / 2; return `<rect x="${x.toFixed(1)}" y="${H - 14 - h}" width="${bw.toFixed(1)}" height="${Math.max(h, 2)}" rx="3" fill="var(--neon)" fill-opacity="${v ? .85 : .25}"/><text x="${(x + bw / 2).toFixed(1)}" y="${H - 16 - h}" text-anchor="middle" font-size="9" fill="currentColor">${v || ''}</text>`; }).join('')}</svg>`;
+}
 function histHtml(pid, mostraNota, max) {
   const h = histJogador(pid);
   if (!h.length) return '<div class="card"><h3>Histórico</h3><p class="muted">Ainda sem partidas encerradas.</p></div>';
@@ -3157,9 +3378,10 @@ function histHtml(pid, mostraNota, max) {
   const ns = h.map(x => x.nota).filter(v => v != null);
   let spark = '';
   if (mostraNota && ns.length >= 2) {
-    const W = 220, H = 44, pts = ns.map((v, i) => `${Math.round(i * W / (ns.length - 1))},${Math.round(H - v / 10 * H)}`).join(' ');
-    spark = `<svg viewBox="0 0 ${W} ${H}" class="spark" aria-label="Evolução da nota"><polyline fill="none" stroke="var(--neon)" stroke-width="3" points="${pts}"/></svg><p class="muted">Evolução da nota nas últimas partidas.</p>`;
+    spark = `<h4>Nota nas últimas partidas</h4>${gArea(ns.slice(-12), { min: 0, max: 10, rot: 'Evolução da nota', fmt: v => nTxt(v) })}`;
   }
+  const gg = gBarras(h.slice(-12).map(x => x.g + x.a), 'Gols e assistências por partida');
+  if (gg) spark += `<h4>Gols + assistências por jogo</h4>${gg}`;
   const lin = h.slice(-(max || 5)).reverse().map(x => `<div class="row between hist-l"><span>${esc(x.tipo)} · ${esc(x.rot)}</span><span class="muted">${x.g}G ${x.a}A${x.am ? ' ' + x.am + '🟨' : ''}${x.ve ? ' ' + x.ve + '🟥' : ''}${mostraNota && x.nota != null ? ' · <b>' + nTxt(x.nota) + '</b>' : ''}</span></div>`).join('');
   return `<div class="card"><h3>Histórico</h3><p class="muted">${h.length} partida(s) · ${tot.g} gol(s) · ${tot.a} assistência(s)</p>${spark}${lin}</div>`;
 }
@@ -3175,7 +3397,7 @@ function icRelatorio(m, node) {
   const venc = icVencedor(node);
   return `<div class="card rel"><h3>Relatório da partida</h3>
     <div class="ic-placar"><div><small>${esc(icNome(node.a))}</small><b>${ga}</b></div><div><small>${venc ? 'Vencedor' : 'Empate'}</small><div class="neon"><b>${venc ? esc(icNome(venc)) : '—'}</b></div></div><div><small>${esc(icNome(node.b))}</small><b>${gb}</b></div></div>
-    <h4>Gols e assistências</h4>${gols}${cart ? '<h4>Cartões</h4>' + cart : ''}
+    <h4>${icSetMod(node) ? 'Pontos' : 'Gols e assistências'}</h4>${gols}${cart ? '<h4>Cartões</h4>' + cart : ''}
     <h4>Craque da partida</h4><p>${sc ? `<b class="neon">${esc(sc.p.nome)}</b> <small class="muted">${esc(sc.p.time)}</small>` : '<span class="muted">Sem craque definido.</span>'}</p></div>`;
 }
 function pelRelatorios() {
@@ -3208,7 +3430,7 @@ function renderHomeExtras() {
   const ag = $('agendaHome'), rl = $('relHome'); if (!ag || !rl) return;
   if (estadoBanco !== 'ok') { ag.innerHTML = ''; rl.innerHTML = ''; return; }
   const l = (db.ic.agenda || []).slice().sort((x, y) => (x.quando || '').localeCompare(y.quando || '')).slice(0, 4);
-  ag.innerHTML = `<h3>Próximas peladas</h3>${l.map(x => agItemHtml(x, false)).join('') || '<p class="muted">Nenhuma pelada marcada. O árbitro marca na aba Árbitro.</p>'}${pelPrevCard().replace('class="card prev"', 'class="prev"')}`;
+  ag.innerHTML = `<h3>Próximas peladas</h3>${l.map(x => agItemHtml(x, false)).join('') || '<p class="muted">Nenhuma pelada marcada. O árbitro marca na aba Árbitro.</p>'}${pelPrevCard().replace('class="card prev"', 'class="prev"')}${avHtml()}`;
   rl.innerHTML = `<h3>Relatórios das partidas</h3>${pelRelatorios()}`;
 }
 document.addEventListener('click', e => {
@@ -3257,7 +3479,7 @@ document.addEventListener('click', e => {
   if (b.dataset.qpel) {                                  /* pelada: nota do técnico (0 a 100) */
     const lf = lastFinished(); if (!lf) return;
     const p = findP(key), st = matchStats(lf, key);
-    questModal(p ? dname(p) : 'Jogador', !!(p && p.pos === 'Goleiro'), { g: st.gols, a: st.ass, am: st.am, ve: st.ve }, n => { lf.techRatings = lf.techRatings || {}; lf.techRatings[key] = Math.round(n * 10); save(); drawRatings(b.dataset.qpel); });
+    questModal(p ? dname(p) : 'Jogador', !!(p && p.pos === 'Goleiro'), { g: st.gols, a: st.ass, am: st.am, ve: st.ve }, n => { setTecRate(lf, key, Math.round(n * 10)); save(); drawRatings(b.dataset.qpel); });
     return;
   }
   const m = icMatch(icSel); if (!m) return;
@@ -3306,7 +3528,8 @@ function capProgresso(st) {
 function capElencoHtml(t) {
   const st = icStatsTime(t), pr = capProgresso(st), foto = t.photo;
   let spark = '';
-  if (st.serie.length >= 2) { const W = 260, H = 60, mx = Math.max(3, st.serie[st.serie.length - 1]), pts = st.serie.map((v, i) => `${Math.round(i * W / (st.serie.length - 1))},${Math.round(H - v / mx * H)}`).join(' '); spark = `<svg viewBox="0 0 ${W} ${H}" class="spark" aria-label="Pontos ao longo dos jogos"><polyline fill="none" stroke="var(--neon)" stroke-width="3" points="${pts}"/></svg>`; }
+  if (st.serie.length >= 2) spark = `<h4>Pontos somados ao longo dos jogos</h4>${gArea(st.serie, { min: 0, max: 3, rot: 'Pontos ao longo dos jogos' })}`;
+  spark += gRosca(st.v, st.e, st.d);
   const fotoBox = foto ? `<img class="elenco-foto" src="${foto}" alt="Foto do elenco ${esc(t.nome)}">` : `<div class="elenco-foto vazio">${t.semFoto ? 'Sem foto do elenco' : 'Ainda sem foto do elenco'}</div>`;
   return `<div class="card"><h3>${esc(t.nome)} <small class="muted">${esc(icModTxt(t))}</small></h3>${fotoBox}
     <div class="row wrap" style="gap:8px;margin:8px 0"><button class="btn-small" type="button" data-capfoto="${t.id}">${foto ? 'Trocar foto do elenco' : 'Colocar foto do elenco'}</button>${foto ? `<button class="btn-ghost" type="button" data-capfotox="${t.id}">Tirar foto</button>` : ''}${!foto && !t.semFoto ? `<button class="btn-ghost" type="button" data-capsem="${t.id}">Prefiro sem foto</button>` : ''}</div>
@@ -3330,7 +3553,7 @@ function renderCapPanel() {
       <div class="counts cap-counts"><div class="count"><b>${ts.length}</b><span>Times</span></div><div class="count"><b>${tot}</b><span>Jogadores</span></div><div class="count"><b>${ts.reduce((s, t) => s + icStatsTime(t).v, 0)}</b><span>Vitórias</span></div><div class="count"><b>${ts.reduce((s, t) => s + icStatsTime(t).j, 0)}</b><span>Jogos</span></div></div>
       <a class="btn" href="#/interclasse" style="margin-top:10px">Ir para o Interclasse</a></div>`;
   } else if (capTab === 'conq') {
-    corpo = (ts.length ? ts : [null]).map(t => { const st = t ? icStatsTime(t) : icStatsTime({ id: '-' }); const l = capConquistas(t, st); return `<div class="card"><h3>${t ? esc(t.nome) : 'Conquistas'} · ${l.filter(x => x.ok).length} de ${l.length}</h3>
+    corpo = (ts.length ? ts : [null]).map(t => { const st = t ? icStatsTime(t) : icStatsTime({ id: '-' }); const l = capConquistas(t, st); const pr = t ? icPremiosTodos().filter(a => a.tid === t.id && !a.pid).map(premLinha) : []; return (t ? `<div class="card"><h3>Troféus e medalhas · ${esc(t.nome)} · ${pr.length}</h3>${premHtml(pr)}</div>` : '') + `<div class="card"><h3>${t ? esc(t.nome) : 'Conquistas'} · ${l.filter(x => x.ok).length} de ${l.length}</h3>
       <div class="ach-grid">${l.map(x => `<div class="ach ${x.ok ? 'on' : 'lock'}"><span class="ach-ic">${x.ok ? icon(x.ic) : icon('lock')}</span><div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small>${x.ok ? '<small class="neon">Desbloqueada</small>' : ''}</div></div>`).join('')}</div></div>`; }).join('');
   } else {
     corpo = ts.map(capElencoHtml).join('') || '<div class="card"><p class="muted">Você ainda não tem time. Cadastre um na aba Times do Interclasse.</p></div>';
@@ -3369,6 +3592,292 @@ function meusJogosHtml(p) {
   const box = (t, l, v) => `<div class="card"><h3>${t}</h3>${l.length ? l.map(linha).join('') : `<p class="muted">${v}</p>`}</div>`;
   return (vivos.length ? box('Ao vivo agora', vivos, '') : '') + box('Próximos jogos', prox, 'Nenhum jogo marcado para os seus times.') + box('Jogos encerrados', fim, 'Ainda não jogou.') +
     `<div class="card"><h3>Torneios para você</h3>${tors.map(t => `<span class="chip">${esc(icTorRot(t))}</span>`).join(' ') || '<p class="muted">Nenhum torneio das suas modalidades começou ainda.</p>'}<p class="muted" style="margin-top:8px">${p.sexo === 'F' ? 'Você vê os torneios femininos e mistos.' : 'Você vê os torneios masculinos e mistos.'}</p><a class="btn-small" href="#/interclasse">Abrir Interclasse</a></div>`;
+}
+
+/* ===================== v13: TROFÉUS, MEDALHAS E PRÊMIOS POR MODALIDADE ===================== */
+/* Baseado no catálogo de troféus: colocações, prêmios da equipe, prêmios individuais e prêmios que o juiz entrega.
+   O site dá sozinho o que dá para calcular (quando o torneio acaba). O resto o juiz entrega na aba Troféus. */
+const medalhaSvg = (c1, c2, n) => SVG(`<path d="M7 2h4l1 6-3 1zM17 2h-4l-1 6 3 1z" fill="#ef4444"/><path d="M11 2h2l-.5 6h-1z" fill="#3b82f6"/><circle cx="12" cy="15" r="6.6" fill="${c1}" stroke="${c2}" stroke-width="1.6"/><circle cx="12" cy="15" r="4.4" fill="none" stroke="${c2}" stroke-width=".8" opacity=".7"/>${n ? `<text x="12" y="18" text-anchor="middle" font-size="7.6" font-weight="800" fill="${c2}">${n}</text>` : '<polygon points="12,11.6 13.1,13.9 15.6,14.2 13.8,15.9 14.3,18.4 12,17.2 9.7,18.4 10.2,15.9 8.4,14.2 10.9,13.9" fill="' + c2 + '"/>'}`);
+IC.medOuro = medalhaSvg('#facc15', '#a16207', '1');
+IC.medPrata = medalhaSvg('#e5e7eb', '#64748b', '2');
+IC.medBronze = medalhaSvg('#fb923c', '#9a3412', '3');
+IC.medPart = medalhaSvg('#7dd3fc', '#0369a1', '');
+IC.medMerito = medalhaSvg('#a7f3d0', '#047857', '');
+IC.placa = SVG('<rect x="3" y="5" width="18" height="14" rx="2" fill="#facc15" stroke="#a16207" stroke-width="1.4"/><rect x="6" y="8" width="12" height="2" fill="#a16207"/><rect x="6" y="12" width="8" height="2" fill="#a16207" opacity=".7"/>');
+
+const PREM_AUTO = {
+  campeao: { n: 'Campeão', d: 'Ganhar a final (ou terminar em 1º lugar na tabela de pontos)', ic: 'medOuro', cat: 'lug' },
+  vice: { n: 'Vice-campeão', d: 'Ficar em 2º lugar', ic: 'medPrata', cat: 'lug' },
+  terceiro: { n: '3º lugar', d: 'Ficar em 3º lugar', ic: 'medBronze', cat: 'lug' },
+  finalista: { n: 'Finalista', d: 'Chegar à final do mata-mata', ic: 'star', cat: 'fase' },
+  semi: { n: 'Semifinalista', d: 'Chegar às semifinais', ic: 'star', cat: 'fase' },
+  quartas: { n: 'Quartas de final', d: 'Chegar às quartas de final', ic: 'star', cat: 'fase' },
+  oitavas: { n: 'Oitavas de final', d: 'Chegar às oitavas de final', ic: 'star', cat: 'fase' },
+  grupo: { n: 'Campeão de grupo', d: 'Terminar em 1º lugar no seu grupo', ic: 'star', cat: 'fase' },
+  classif: { n: 'Classificado para a próxima fase', d: 'Passar da fase de grupos', ic: 'star', cat: 'fase' },
+  part: { n: 'Medalha de participação', d: 'Jogar pelo menos 1 jogo do torneio. Participar não é o mesmo que ter colocação.', ic: 'medPart', cat: 'fase' },
+  ataque: { n: 'Melhor ataque', d: 'Time que mais fez gols/pontos por jogo', ic: 'trofeu', cat: 'col' },
+  defesa: { n: 'Defesa menos vazada', d: 'Time que menos sofreu gols/pontos por jogo', ic: 'tec', cat: 'col' },
+  campanha: { n: 'Melhor campanha', d: 'Melhor aproveitamento de pontos do torneio', ic: 'trofeu', cat: 'col' },
+  saldo: { n: 'Melhor saldo', d: 'Maior saldo de gols/pontos', ic: 'star', cat: 'col' },
+  seq: { n: 'Maior sequência de vitórias', d: 'Pelo menos 3 vitórias seguidas, a maior do torneio', ic: 'star', cat: 'col' },
+  invicto: { n: 'Equipe invicta', d: 'Jogar pelo menos 3 jogos sem perder nenhum', ic: 'star', cat: 'col' },
+  fair: { n: 'Equipe Fair Play', d: 'Time com menos cartões por jogo (mínimo 3 times no torneio)', ic: 'arb', cat: 'col' },
+  art: { n: 'Artilheiro(a)', d: 'Quem fez mais gols no torneio (nos esportes de set: maior pontuador)', ic: 'gol', cat: 'ind' },
+  ass: { n: 'Melhor assistência', d: 'Quem deu mais assistências no torneio', ic: 'ass', cat: 'ind' },
+  mvp: { n: 'MVP / Craque do torneio', d: 'Quem recebeu mais votos de craque nos jogos (mínimo 2 votos)', ic: 'star', cat: 'ind' },
+  gk: { n: 'Melhor goleiro(a)', d: 'Goleiro com mais jogos sem sofrer gol', ic: 'tec', cat: 'ind' }
+};
+const PREM_MAN = {
+  comum: [
+    ['craquefinal', 'Craque da final', 'jog'], ['melhorfinal', 'Melhor jogador(a) da final', 'jog'], ['selecao', 'Seleção do campeonato', 'jog'],
+    ['destaque', 'Atleta destaque', 'jog'], ['revelacao', 'Revelação', 'jog'], ['jovem', 'Melhor jogador(a) jovem', 'jog'], ['atletaano', 'Atleta do ano', 'jog'],
+    ['superacao', 'Prêmio superação', 'jog'], ['dedicacao', 'Prêmio dedicação', 'jog'], ['lideranca', 'Prêmio liderança', 'jog'],
+    ['espirito', 'Prêmio espírito esportivo', 'jog'], ['disciplinado', 'Atleta mais disciplinado(a)', 'jog'], ['escolar', 'Prêmio destaque escolar', 'jog'],
+    ['merito', 'Medalha de mérito', 'jog'], ['melhoreq', 'Melhor equipe', 'time'], ['eqdestaque', 'Equipe destaque', 'time'], ['torcida', 'Torcida destaque', 'time'],
+    ['campgeral', 'Campeão geral', 'time'],
+    ['recorde', 'Recorde da competição', 'jog'], ['carreira', 'Homenagem por carreira', 'jog'], ['contribuicao', 'Homenagem por contribuição ao esporte', 'jog'],
+    ['certificado', 'Certificado / diploma', 'jog'], ['insignia', 'Insígnia / distintivo', 'jog'], ['melhortreinador', 'Melhor treinador(a) (da equipe)', 'time'],
+    ['comissao', 'Melhor comissão técnica', 'time'], ['itinerante', 'Troféu itinerante', 'time'], ['placacom', 'Placa comemorativa', 'time'], ['faixa', 'Faixa / banner de campeão', 'time'],
+    ['campturno', 'Campeão de turno / returno', 'time'], ['campetapa', 'Campeão de etapa', 'time'], ['campcirc', 'Campeão de circuito', 'time'], ['acesso', 'Troféu de acesso', 'time'], ['supercopa', 'Supercopa', 'time']
+  ],
+  campo: [['zagueiro', 'Melhor zagueiro(a)', 'jog'], ['lateral', 'Melhor lateral', 'jog'], ['meia', 'Melhor meio-campista', 'jog'], ['atacante', 'Melhor atacante', 'jog'], ['defensor', 'Melhor defensor(a)', 'jog'], ['golbonito', 'Gol mais bonito', 'jog']],
+  quadra: [['fixo', 'Melhor fixo(a)', 'jog'], ['ala', 'Melhor ala', 'jog'], ['pivo', 'Melhor pivô', 'jog'], ['defensor', 'Melhor defensor(a)', 'jog'], ['atacante', 'Melhor atacante', 'jog'], ['golbonito', 'Gol mais bonito', 'jog']],
+  volei: [['levantador', 'Melhor levantador(a)', 'jog'], ['oposto', 'Melhor oposto(a)', 'jog'], ['ponteiro', 'Melhor ponteiro(a)', 'jog'], ['central', 'Melhor central', 'jog'], ['libero', 'Melhor líbero', 'jog'],
+    ['atacante', 'Melhor atacante', 'jog'], ['sacador', 'Melhor sacador(a)', 'jog'], ['bloqueador', 'Melhor bloqueador(a)', 'jog'], ['defensor', 'Melhor defensor(a)', 'jog'], ['recepcao', 'Melhor recepção', 'jog'],
+    ['melhordupla', 'Melhor dupla', 'time'], ['bloqueioeq', 'Melhor bloqueio (equipe)', 'time'], ['saqueeq', 'Melhor saque (equipe)', 'time'], ['defesaeq', 'Melhor defesa (equipe)', 'time'], ['recepcaoeq', 'Melhor recepção (equipe)', 'time']],
+  pingpong: [['melhordupla', 'Melhor dupla', 'time'], ['atleta', 'Melhor atleta', 'jog'], ['evolucao', 'Maior evolução técnica', 'jog'], ['categoria', 'Destaque por categoria', 'jog']]
+};
+const PREM_MODS = ['campo', 'quadra', 'volei', 'pingpong'];
+const PREM_ICMAN = id => ['placacom', 'comissao', 'carreira', 'contribuicao', 'melhortreinador'].includes(id) ? 'placa' : ['merito', 'escolar'].includes(id) ? 'medMerito' : ['eqdestaque', 'melhoreq', 'torcida', 'campgeral'].includes(id) ? 'trofeu' : ['golbonito'].includes(id) ? 'gol' : 'star';
+function premManLista(mod) { return [...PREM_MAN.comum, ...(PREM_MAN[mod] || [])]; }
+function premInfo(tipo, mod) {
+  if (PREM_AUTO[tipo]) { const a = PREM_AUTO[tipo]; return { nome: mod && ['volei', 'pingpong'].includes(mod) && tipo === 'art' ? 'Maior pontuador(a)' : a.n, ic: a.ic, cat: a.cat }; }
+  const x = premManLista(mod).find(q => q[0] === tipo) || Object.values(PREM_MAN).flat().find(q => q[0] === tipo);
+  return x ? { nome: x[1], ic: PREM_ICMAN(tipo), cat: 'man', alvo: x[2] } : { nome: tipo, ic: 'star', cat: 'man', alvo: 'jog' };
+}
+function icTorDados(tid) {
+  const ch = icChave(tid); if (!ch || !ch.tor || !ch.tor.chave) return null;
+  const tor = ch.tor, seeds = tor.chave.seeds || [], pref = icPref(tid);
+  const nodes = Object.values(ch.byId).filter(n => !n.bye && n.a && n.b && n.m && n.m.status === 'fim').sort((x, y) => (x.m.fimAt || 0) - (y.m.fimAt || 0));
+  const T = {}; seeds.forEach(id => { T[id] = { id, j: 0, v: 0, e: 0, d: 0, gp: 0, gc: 0, pf: 0, pc: 0, car: 0, seq: 0, maxSeq: 0, pts: 0 }; });
+  const J = {}; seeds.forEach(id => ((icTeam(id) || {}).players || []).forEach(p => { J[p.id] = { p, tid: id, g: 0, a: 0, v: 0, clean: 0 }; }));
+  nodes.forEach(n => {
+    const m = n.m, sc = icScore(m, n), raw = id => (m.events || []).filter(e => e.type === 'gol' && !e.anulado && e.team === id).length;
+    const lado = [[n.a, n.b, sc[0], sc[1]], [n.b, n.a, sc[1], sc[0]]];
+    lado.forEach(([id, op, gf, ga]) => {
+      const x = T[id]; if (!x) return;
+      x.j++; x.gp += gf; x.gc += ga; x.pf += raw(id); x.pc += raw(op);
+      if (gf > ga) { x.v++; x.pts += 3; x.seq++; x.maxSeq = Math.max(x.maxSeq, x.seq); } else { x.seq = 0; if (gf < ga) x.d++; else { x.e++; x.pts++; } }
+      if (raw(op) === 0) ((icTeam(id) || {}).players || []).forEach(p => { const q = findP(p.pid); if (q && q.pos === 'Goleiro' && p.tit !== false && J[p.id]) J[p.id].clean++; });
+    });
+    (m.events || []).forEach(e => {
+      if (e.type === 'gol' && !e.anulado) { if (J[e.player]) J[e.player].g++; if (e.assist && J[e.assist]) J[e.assist].a++; }
+      if ((e.type === 'am' || e.type === 've') && T[e.team]) T[e.team].car += e.type === 've' ? 2 : 1;
+    });
+    Object.values(db.ic.votes[m.id] || {}).forEach(pid => { if (J[pid]) J[pid].v++; });
+  });
+  /* colocações */
+  let lug = [null, null, null], fim = false;
+  const fmt = tor.chave.formato || 'mata', fin = ch.rounds ? ch.rounds[ch.rounds.length - 1][0] : ch.byId[pref + 'fin'], ter = ch.byId[pref + 'ter'];
+  if (fmt === 'mata' || fmt === 'grupos') {
+    if (ch.campeao) { fim = true; lug = [ch.campeao, icPerdedor(fin), ter ? icVencedor(ter) : null]; }
+  } else {
+    const todos = Object.values(ch.byId).filter(n => !n.bye);
+    const rows = ch.tabelas[0] ? ch.tabelas[0].rows : [];
+    if (todos.length && todos.every(n => n.m && n.m.status === 'fim') && rows.length) { fim = true; lug = [rows[0].id, rows[1] && rows[1].id, rows[2] && rows[2].id]; }
+  }
+  return { ch, tor, tid, T, J, nodes, lug, fim, fmt, fin, seeds };
+}
+function icPremiosAuto(D) {
+  const out = [], mod = D.tor.mod, setm = mod === 'volei' || mod === 'pingpong';
+  const add = (tipo, tid, pid) => out.push({ k: 'a:' + D.tid + ':' + tipo + ':' + (pid || tid), tipo, tid, pid: pid || null, tor: D.tid, mod, auto: true });
+  if (!D.fim) return out;
+  const jogou = Object.values(D.T).filter(x => x.j > 0);
+  if (D.lug[0]) add('campeao', D.lug[0]); if (D.lug[1]) add('vice', D.lug[1]); if (D.lug[2]) add('terceiro', D.lug[2]);
+  jogou.forEach(x => add('part', x.id));
+  if (D.ch.rounds) {                                           /* até onde cada time chegou no mata-mata */
+    const rounds = D.ch.rounds, fase = { 1: 'finalista', 2: 'semi', 4: 'quartas', 8: 'oitavas' };
+    Object.keys(D.T).forEach(id => {
+      let ult = -1; rounds.forEach((row, r) => { if (row.some(n => !n.bye && (n.a === id || n.b === id))) ult = r; });
+      if (ult < 0) return;
+      const tipo = fase[rounds[ult].length];
+      if (tipo && !D.lug.slice(0, 3).includes(id)) add(tipo, id);
+      else if (tipo === 'finalista' && D.lug[1] === id) add('finalista', id);
+    });
+  }
+  if (D.fmt === 'grupos') {
+    D.ch.tabelas.filter(t => /^Grupo/.test(t.nome)).forEach(t => { if (t.rows[0]) add('grupo', t.rows[0].id); t.rows.slice(0, t.passam || 2).forEach(r => add('classif', r.id)); });
+  }
+  if (jogou.length >= 2) {
+    const melhores = (f, maior, cond, max) => {
+      const l = jogou.filter(cond || (() => true)); if (!l.length) return [];
+      const alvo = (maior ? Math.max : Math.min)(...l.map(f)), w = l.filter(x => Math.abs(f(x) - alvo) < 1e-9);
+      return w.length <= (max || 2) ? w : [];
+    };
+    melhores(x => x.pf / x.j, true, x => x.pf > 0).forEach(x => add('ataque', x.id));
+    melhores(x => x.pc / x.j, false, x => x.j >= 2).forEach(x => add('defesa', x.id));
+    melhores(x => x.pf - x.pc, true, x => x.pf - x.pc > 0).forEach(x => add('saldo', x.id));
+    melhores(x => x.maxSeq, true, x => x.maxSeq >= 3).forEach(x => add('seq', x.id));
+    jogou.filter(x => x.j >= 3 && x.d === 0).forEach(x => add('invicto', x.id));
+    const camp = jogou.filter(x => x.j >= 2).sort((a, b) => b.pts / b.j - a.pts / a.j || (b.pf - b.pc) - (a.pf - a.pc) || b.pf - a.pf)[0];
+    if (camp) add('campanha', camp.id);
+    if (jogou.length >= 3) melhores(x => x.car / x.j, false, x => x.j >= 2, Math.ceil(jogou.length / 2)).forEach(x => add('fair', x.id));
+  }
+  const J = Object.values(D.J), top = (f, min, max) => { const l = J.filter(x => f(x) >= min); if (!l.length) return []; const m = Math.max(...l.map(f)), w = l.filter(x => f(x) === m); return w.length <= (max || 3) ? w : []; };
+  top(x => x.g, 1).forEach(x => add('art', x.tid, x.p.id));
+  if (!setm) { top(x => x.a, 1).forEach(x => add('ass', x.tid, x.p.id)); top(x => x.clean, 1).forEach(x => add('gk', x.tid, x.p.id)); }
+  top(x => x.v, 2, 2).forEach(x => add('mvp', x.tid, x.p.id));
+  return out;
+}
+function icPremiosTor(tid) {
+  const tor = icTor(tid); if (!tor) return [];
+  const D = icTorDados(tid), auto = D ? icPremiosAuto(D) : [];
+  const man = Object.values(tor.premios || {}).map(x => ({ k: 'm:' + x.id, id: x.id, tipo: x.tipo, tid: x.tid, pid: x.pid || null, nota: x.nota || '', tor: tid, mod: tor.mod, auto: false }));
+  return [...auto, ...man];
+}
+function icPremiosTodos() { return icTorList().flatMap(t => icPremiosTor(t.id)); }
+/* ===================== DESENHOS DOS TROFÉUS (SVG nítido, sem imagem) ===================== */
+const TIERS = {
+  ouro: { l: '#fff4b0', m: '#facc15', d: '#b7791f', s: '#7a4f08', n: 'Ouro' },
+  prata: { l: '#ffffff', m: '#cbd5e1', d: '#64748b', s: '#334155', n: 'Prata' },
+  bronze: { l: '#ffd8b0', m: '#f08a3c', d: '#9a3412', s: '#6b2410', n: 'Bronze' },
+  verde: { l: '#d1fae5', m: '#34d399', d: '#047857', s: '#064e3b', n: 'Mérito' },
+  azul: { l: '#e0f2fe', m: '#38bdf8', d: '#0369a1', s: '#0c4a6e', n: 'Participação' }
+};
+function trofSprite() {
+  if (document.getElementById('trofDefs')) return;
+  const g = Object.entries(TIERS).map(([k, t]) => `<linearGradient id="gv-${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${t.l}"/><stop offset=".45" stop-color="${t.m}"/><stop offset="1" stop-color="${t.d}"/></linearGradient>
+    <linearGradient id="gh-${k}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${t.d}"/><stop offset=".28" stop-color="${t.m}"/><stop offset=".46" stop-color="${t.l}"/><stop offset=".72" stop-color="${t.m}"/><stop offset="1" stop-color="${t.d}"/></linearGradient>`).join('');
+  const d = document.createElement('div');
+  d.id = 'trofDefs'; d.setAttribute('aria-hidden', 'true'); d.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+  d.innerHTML = `<svg width="0" height="0" focusable="false"><defs>${g}<radialGradient id="g-vermelho" cx=".4" cy=".35" r=".8"><stop offset="0" stop-color="#fca5a5"/><stop offset=".6" stop-color="#dc2626"/><stop offset="1" stop-color="#7f1d1d"/></radialGradient></defs></svg>`;
+  document.body.appendChild(d);
+}
+const starPts = (cx, cy, R, r, n = 5) => Array.from({ length: n * 2 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / n, q = i % 2 ? r : R; return (cx + q * Math.cos(a)).toFixed(1) + ',' + (cy + q * Math.sin(a)).toFixed(1); }).join(' ');
+function trofEmb(e, cx, cy, s, T) {                       /* desenho pequeno no centro de insígnias e escudos */
+  const k = s / 20;
+  if (e === 'check') return `<path d="M${cx - 9 * k} ${cy} l6 ${7 * k} l${12 * k} ${-14 * k}" fill="none" stroke="#fff" stroke-width="${5 * k}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (e === 'crown') return `<path d="M${cx - 11 * k} ${cy + 7 * k} l-2 ${-14 * k} l${7 * k} ${6 * k} l${6 * k} ${-10 * k} l${6 * k} ${10 * k} l${7 * k} ${-6 * k} l-2 ${14 * k}z" fill="#fff" stroke="${T.s}" stroke-width="1.2"/>`;
+  if (e === 'bola') return `<circle cx="${cx}" cy="${cy}" r="${11 * k}" fill="#fff" stroke="${T.s}" stroke-width="1.4"/><polygon points="${starPts(cx, cy, 5 * k, 3 * k, 5)}" fill="#111827"/><path d="M${cx - 11 * k} ${cy} l${5 * k} ${-1}M${cx + 11 * k} ${cy} l${-5 * k} ${-1}M${cx} ${cy - 11 * k} v${4 * k}M${cx} ${cy + 11 * k} v${-4 * k}" stroke="#111827" stroke-width="1.4"/>`;
+  if (e === 'volei') return `<circle cx="${cx}" cy="${cy}" r="${11 * k}" fill="#fde047" stroke="${T.s}" stroke-width="1.4"/><path d="M${cx - 9 * k} ${cy - 6 * k} q${9 * k} ${3 * k} ${18 * k} ${-1}M${cx - 11 * k} ${cy + 2 * k} q${11 * k} ${-8 * k} ${22 * k} ${2 * k}M${cx - 4 * k} ${cy + 11 * k} q${2 * k} ${-12 * k} ${10 * k} ${-18 * k}" fill="none" stroke="#2563eb" stroke-width="1.6"/>`;
+  if (e === 'raq') return `<circle cx="${cx - 2 * k}" cy="${cy - 2 * k}" r="${9 * k}" fill="url(#g-vermelho)" stroke="#450a0a" stroke-width="1.2"/><rect x="${cx + 2 * k}" y="${cy + 5 * k}" width="${4 * k}" height="${9 * k}" rx="1.5" transform="rotate(-40 ${cx + 4 * k} ${cy + 9 * k})" fill="#b45309" stroke="#78350f" stroke-width="1"/><circle cx="${cx + 10 * k}" cy="${cy - 9 * k}" r="${3 * k}" fill="#fff" stroke="#9ca3af" stroke-width=".8"/>`;
+  return `<polygon points="${starPts(cx, cy, 12 * k, 5 * k, 5)}" fill="#fff" stroke="${T.s}" stroke-width="1.2" stroke-linejoin="round"/>`;
+}
+const trofBase = (T, V) => `<path d="M30 130h60v8H30z" fill="#0f172a" stroke="${T.s}" stroke-width="1.5"/><rect x="36" y="118" width="48" height="13" rx="2.5" fill="#1e293b" stroke="${T.s}" stroke-width="1.5"/><rect x="47" y="122" width="26" height="5" rx="1.5" fill="${V}"/>`;
+const TROF_ARTE = {
+  taca: (T, n, V, H) => `${trofBase(T, V)}<path d="M53 100h14v6l8 10H45l8-10z" fill="${H}" stroke="${T.s}" stroke-width="1.6" stroke-linejoin="round"/><ellipse cx="60" cy="97" rx="11" ry="4.5" fill="${H}" stroke="${T.s}" stroke-width="1.5"/>
+    <path d="M29 30c-17-1-21 21-5 29 5 3 10 3 13 2M91 30c17-1 21 21 5 29-5 3-10 3-13 2" fill="none" stroke="${T.s}" stroke-width="9" stroke-linecap="round"/><path d="M29 30c-17-1-21 21-5 29 5 3 10 3 13 2M91 30c17-1 21 21 5 29-5 3-10 3-13 2" fill="none" stroke="${V}" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M28 20h64c0 34-8 58-32 68-24-10-32-34-32-68z" fill="${H}" stroke="${T.s}" stroke-width="2.2" stroke-linejoin="round"/><ellipse cx="60" cy="20" rx="32" ry="7" fill="${T.l}" stroke="${T.s}" stroke-width="2"/><ellipse cx="60" cy="20.5" rx="27" ry="4.6" fill="${T.d}" opacity=".55"/>
+    <path d="M38 32c0 22 5 38 15 50" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="4.5" stroke-linecap="round"/><polygon points="${starPts(60, 52, 14, 6)}" fill="${T.l}" stroke="${T.s}" stroke-width="1.8" stroke-linejoin="round"/>`,
+  copa: (T, n, V, H) => `${TROF_ARTE.taca(T, n, V, H)}<path d="M40 19c0-12 9-18 20-18s20 6 20 18z" fill="${H}" stroke="${T.s}" stroke-width="2"/><circle cx="60" cy="4" r="4" fill="${T.l}" stroke="${T.s}" stroke-width="1.6"/>`,
+  medalha: (T, n, V, H, a) => `<path d="M34 4h22l10 46-18 8z" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.4"/><path d="M86 4H64L54 50l18 8z" fill="#2563eb" stroke="#1e3a8a" stroke-width="1.4"/><path d="M56 4h8l-2 44h-4z" fill="#f8fafc" opacity=".9"/>
+    <rect x="50" y="46" width="20" height="10" rx="3" fill="${H}" stroke="${T.s}" stroke-width="1.6"/><circle cx="60" cy="92" r="40" fill="${T.s}"/><circle cx="60" cy="92" r="37" fill="${H}" stroke="${T.l}" stroke-width="1.5"/><circle cx="60" cy="92" r="29" fill="${V}" stroke="${T.s}" stroke-width="1.6"/><circle cx="60" cy="92" r="25" fill="none" stroke="${T.l}" stroke-width="1" stroke-dasharray="2 3"/>
+    ${a ? `<text x="60" y="104" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="34" font-weight="900" fill="${T.s}">${a}</text>` : `<polygon points="${starPts(60, 92, 17, 7, 5)}" fill="${T.l}" stroke="${T.s}" stroke-width="1.6" stroke-linejoin="round"/>`}<path d="M36 78c6-14 18-22 32-23" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="3.5" stroke-linecap="round"/>`,
+  chuteira: (T, n, V, H) => `${trofBase(T, V)}<path d="M14 98C12 72 16 48 24 28h24c1 14 8 24 22 28l28 9c11 3 16 12 16 24v9H14z" fill="${H}" stroke="${T.s}" stroke-width="2.4" stroke-linejoin="round"/><ellipse cx="36" cy="28" rx="12" ry="4.5" fill="#0f172a" stroke="${T.s}" stroke-width="1.8"/><path d="M12 98h106v9H12z" fill="#0f172a" stroke="${T.s}" stroke-width="1.6"/>
+    <g fill="#0f172a" stroke="${T.s}" stroke-width="1">${[20, 42, 66, 90, 108].map(x => `<rect x="${x}" y="106" width="7" height="7" rx="1.5"/>`).join('')}</g><path d="M36 42l12 5M38 54l14 6M42 66l16 6M48 78l18 6" stroke="${T.s}" stroke-width="2.6" stroke-linecap="round"/><path d="M62 60c8 4 18 8 28 10" stroke="${T.s}" stroke-width="2" fill="none"/>
+    <path d="M20 84c-1-14 0-30 4-44" stroke="#fff" stroke-opacity=".65" stroke-width="4" fill="none" stroke-linecap="round"/><polygon points="${starPts(98, 84, 8, 3.4, 5)}" fill="${T.l}" stroke="${T.s}" stroke-width="1.1"/>`,
+  luva: (T, n, V, H) => `${trofBase(T, V)}<rect x="40" y="92" width="40" height="20" rx="4" fill="#0f172a" stroke="${T.s}" stroke-width="1.8"/><rect x="40" y="98" width="40" height="5" fill="${V}"/>
+    <path d="M30 60c-9-6-16-1-12 8l10 20 10 8z" fill="${H}" stroke="${T.s}" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M34 92V44a6.5 6.5 0 0 1 13 0v18V28a6.5 6.5 0 0 1 13 0v34V24a6.5 6.5 0 0 1 13 0v38V34a6.5 6.5 0 0 1 13 0v58z" fill="${H}" stroke="${T.s}" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M40 46v22M53 32v28M66 28v30M79 40v26" stroke="${T.s}" stroke-width="1.4" stroke-opacity=".55" stroke-linecap="round"/><path d="M38 80c8 4 30 4 42 0" stroke="${T.s}" stroke-width="1.8" fill="none"/><path d="M38 40v22" stroke="#fff" stroke-opacity=".65" stroke-width="3.5" stroke-linecap="round"/>`,
+  estrela: (T, n, V, H) => `${trofBase(T, V)}<path d="M54 100h12v6l8 10H46l8-10z" fill="${H}" stroke="${T.s}" stroke-width="1.6" stroke-linejoin="round"/><circle cx="60" cy="52" r="46" fill="${T.m}" opacity=".16"/>
+    <polygon points="${starPts(60, 54, 46, 20, 5)}" fill="${H}" stroke="${T.s}" stroke-width="2.4" stroke-linejoin="round"/><polygon points="${starPts(60, 54, 30, 13, 5)}" fill="${V}" stroke="${T.l}" stroke-width="1.2" stroke-linejoin="round" opacity=".9"/><path d="M42 30l8 20M60 12v16" stroke="#fff" stroke-opacity=".6" stroke-width="3" stroke-linecap="round"/>`,
+  escudo: (T, n, V, H, e) => `<path d="M60 8l42 12v42c0 32-20 52-42 66-22-14-42-34-42-66V20z" fill="${T.s}"/><path d="M60 13l37 10.5V62c0 28-17 46-37 59-20-13-37-31-37-59V23.5z" fill="${H}" stroke="${T.l}" stroke-width="1.6"/><path d="M60 26l25 7.5V62c0 19-11 32-25 42-14-10-25-23-25-42V33.5z" fill="${V}" stroke="${T.s}" stroke-width="1.8"/>${trofEmb(e || 'star', 60, 62, 26, T)}<path d="M30 30v34c0 14 5 25 12 34" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="3.5" stroke-linecap="round"/>`,
+  raio: (T, n, V, H) => `<circle cx="60" cy="68" r="52" fill="${T.s}"/><circle cx="60" cy="68" r="48" fill="${H}" stroke="${T.l}" stroke-width="1.6"/><circle cx="60" cy="68" r="39" fill="${V}" stroke="${T.s}" stroke-width="1.8"/><path d="M70 26L40 76h18l-8 38 34-54H64z" fill="#fff" stroke="${T.s}" stroke-width="2.2" stroke-linejoin="round"/><path d="M26 56c4-14 14-24 28-28" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="3.5" stroke-linecap="round"/>`,
+  placa: (T, n, V, H) => `<path d="M40 112l-8 22h56l-8-22z" fill="#0f172a" stroke="${T.s}" stroke-width="1.5"/><rect x="12" y="22" width="96" height="86" rx="8" fill="${H}" stroke="${T.s}" stroke-width="2.4"/><rect x="21" y="31" width="78" height="68" rx="4" fill="#0f172a" stroke="${T.l}" stroke-width="1.4"/><polygon points="${starPts(60, 50, 13, 5.5, 5)}" fill="${V}" stroke="${T.l}" stroke-width="1" stroke-linejoin="round"/><rect x="34" y="70" width="52" height="5" rx="2.5" fill="${V}"/><rect x="42" y="82" width="36" height="4" rx="2" fill="${V}" opacity=".7"/>`,
+  faixa: (T, n, V, H) => `<path d="M6 36h108l-12 28 12 28H6l12-28z" fill="${T.s}"/><path d="M10 40h100l-10.5 24L110 88H10l10.5-24z" fill="${H}" stroke="${T.l}" stroke-width="1.4"/><path d="M10 46h100M10 82h100" stroke="${T.s}" stroke-width="1.6" stroke-opacity=".5"/><polygon points="${starPts(60, 64, 17, 7, 5)}" fill="#fff" stroke="${T.s}" stroke-width="1.8" stroke-linejoin="round"/><polygon points="${starPts(30, 64, 7, 3, 5)}" fill="${T.l}" stroke="${T.s}" stroke-width="1"/><polygon points="${starPts(90, 64, 7, 3, 5)}" fill="${T.l}" stroke="${T.s}" stroke-width="1"/>`,
+  certificado: (T, n, V, H) => `<rect x="12" y="20" width="96" height="76" rx="5" fill="#fffaf0" stroke="${T.s}" stroke-width="2.2"/><rect x="19" y="27" width="82" height="62" rx="3" fill="none" stroke="${T.m}" stroke-width="1.6"/><polygon points="${starPts(60, 44, 10, 4.5, 5)}" fill="${V}" stroke="${T.s}" stroke-width="1" stroke-linejoin="round"/><rect x="32" y="60" width="56" height="4" rx="2" fill="#94a3b8"/><rect x="40" y="70" width="40" height="3.5" rx="1.7" fill="#cbd5e1"/>
+    <path d="M78 96l-6 30 10-6 10 6-6-30z" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.4"/><circle cx="82" cy="92" r="13" fill="${H}" stroke="${T.s}" stroke-width="1.8"/><polygon points="${starPts(82, 92, 7, 3, 5)}" fill="${T.l}" stroke="${T.s}" stroke-width="1"/>`,
+  insignia: (T, n, V, H, e) => `<path d="M42 100l-8 30 14-7 8 12 6-33zM78 100l8 30-14-7-8 12-6-33z" fill="#2563eb" stroke="#1e3a8a" stroke-width="1.4" stroke-linejoin="round"/><polygon points="${starPts(60, 58, 54, 46, 18)}" fill="${T.s}"/><polygon points="${starPts(60, 58, 51, 44, 18)}" fill="${H}" stroke="${T.l}" stroke-width="1.2"/><circle cx="60" cy="58" r="36" fill="${V}" stroke="${T.s}" stroke-width="2"/><circle cx="60" cy="58" r="31" fill="none" stroke="${T.l}" stroke-width="1" stroke-dasharray="2.5 3"/>${trofEmb(e || 'star', 60, 58, 30, T)}<path d="M30 46c4-10 12-17 22-19" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="3.5" stroke-linecap="round"/>`
+};
+TROF_ARTE.raquete = (T, n, V, H) => `<rect x="52" y="76" width="16" height="48" rx="5" fill="#b45309" stroke="#78350f" stroke-width="2"/><rect x="52" y="84" width="16" height="9" rx="3" fill="${V}"/><circle cx="60" cy="48" r="38" fill="${T.s}"/><circle cx="60" cy="48" r="35" fill="url(#g-vermelho)" stroke="${T.l}" stroke-width="1.6"/><path d="M36 30c6-9 16-14 28-14" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="4" stroke-linecap="round"/><circle cx="98" cy="108" r="9" fill="#fff" stroke="#9ca3af" stroke-width="1.6"/>`;
+function trofArt(art, tier, arg, cls) {
+  trofSprite();
+  const T = TIERS[tier] || TIERS.ouro, n = TIERS[tier] ? tier : 'ouro', f = TROF_ARTE[art] || TROF_ARTE.estrela;
+  return `<svg viewBox="0 0 120 140" class="trof-art ${cls || ''}" role="img" aria-label="${esc(T.n)}" focusable="false">${f(T, n, `url(#gv-${n})`, `url(#gh-${n})`, arg)}</svg>`;
+}
+/* qual desenho cada prêmio usa: [desenho, cor, detalhe] */
+const PREM_VIS = {
+  campeao: ['taca', 'ouro'], vice: ['medalha', 'prata', '2'], terceiro: ['medalha', 'bronze', '3'], part: ['medalha', 'azul', ''],
+  finalista: ['insignia', 'prata', 'star'], semi: ['insignia', 'bronze', 'star'], quartas: ['insignia', 'azul', 'star'], oitavas: ['insignia', 'azul', 'star'], grupo: ['insignia', 'ouro', 'star'], classif: ['insignia', 'verde', 'check'],
+  ataque: ['raio', 'ouro'], defesa: ['escudo', 'prata', 'bola'], campanha: ['copa', 'ouro'], saldo: ['insignia', 'prata', 'bola'], seq: ['raio', 'bronze'], invicto: ['escudo', 'ouro', 'crown'], fair: ['escudo', 'verde', 'check'],
+  art: ['chuteira', 'ouro'], ass: ['chuteira', 'prata'], mvp: ['estrela', 'ouro'], gk: ['luva', 'ouro'],
+  craquefinal: ['estrela', 'ouro'], melhorfinal: ['estrela', 'ouro'], selecao: ['estrela', 'prata'], destaque: ['estrela', 'prata'], atletaano: ['taca', 'ouro'], revelacao: ['insignia', 'ouro', 'star'], jovem: ['insignia', 'prata', 'star'],
+  superacao: ['medalha', 'verde', ''], dedicacao: ['medalha', 'verde', ''], lideranca: ['medalha', 'verde', ''], espirito: ['medalha', 'verde', ''], disciplinado: ['medalha', 'verde', ''], escolar: ['medalha', 'verde', ''], merito: ['medalha', 'verde', ''],
+  melhoreq: ['taca', 'prata'], eqdestaque: ['taca', 'prata'], torcida: ['faixa', 'prata'], campgeral: ['copa', 'ouro'], golbonito: ['chuteira', 'prata'],
+  comissao: ['placa', 'ouro'], itinerante: ['copa', 'prata'], placacom: ['placa', 'prata'], faixa: ['faixa', 'ouro'], certificado: ['certificado', 'azul'], insignia: ['insignia', 'ouro', 'star'], recorde: ['estrela', 'bronze'], carreira: ['placa', 'ouro'], contribuicao: ['placa', 'prata'],
+  campturno: ['taca', 'ouro'], campetapa: ['taca', 'prata'], campcirc: ['copa', 'ouro'], acesso: ['taca', 'bronze'], supercopa: ['copa', 'ouro'], melhordupla: ['taca', 'prata'], melhortreinador: ['placa', 'ouro'],
+  bloqueioeq: ['escudo', 'prata', 'volei'], saqueeq: ['escudo', 'prata', 'volei'], defesaeq: ['escudo', 'prata', 'volei'], recepcaoeq: ['escudo', 'prata', 'volei']
+};
+function premVis(tipo, mod) {
+  const v = PREM_VIS[tipo], emb = mod === 'volei' ? 'volei' : mod === 'pingpong' ? 'raq' : 'bola';
+  if (!v) return { art: 'insignia', tier: 'prata', arg: emb };                  /* posições (zagueiro, levantador...) */
+  return { art: v[0], tier: v[1], arg: v[2] === 'bola' ? emb : v[2] };
+}
+const trofMini = (tipo, mod) => { const v = premVis(tipo, mod); return `<span class="mini-art">${trofArt(v.art, v.tier, v.arg)}</span>`; };
+function trofCard(x, grande) {
+  const v = premVis(x.tipo, x.mod), T = TIERS[v.tier] || TIERS.ouro;
+  const como = x.auto === false ? 'Entregue pelo juiz' + (x.nota ? ': ' + x.nota : '') : (PREM_AUTO[x.tipo] ? PREM_AUTO[x.tipo].d : '');
+  return `<div class="trof-card t-${v.tier}${grande ? ' grande' : ''}"><span class="trof-shine" aria-hidden="true"></span>${trofArt(v.art, v.tier, v.arg)}<b class="trof-nome">${esc(x.nome)}</b><span class="trof-tier">${esc(T.n)}</span>
+    ${como ? `<small class="trof-como"><i>Como ganhou:</i> ${esc(como)}</small>` : ''}<small class="trof-quem">${x.jogNome ? esc(x.jogNome) + (x.timeNome ? ' · ' + esc(x.timeNome) : '') : esc(x.timeNome || '')}</small>${x.torNome ? `<small class="trof-tor">${esc(x.torNome)}</small>` : ''}</div>`;
+}
+const trofCatCard = (tipo, mod, nome, como, alvo) => { const v = premVis(tipo, mod); return `<div class="trof-cat">${trofArt(v.art, v.tier, v.arg)}<div><b>${esc(nome)}</b><small>${esc(como)}</small>${alvo ? `<small class="trof-alvo">${esc(alvo)}</small>` : ''}</div></div>`; };
+function premLinha(a) {
+  const inf = premInfo(a.tipo, a.mod), tor = icTor(a.tor), t = icTeam(a.tid), p = a.pid && t && t.players.find(x => x.id === a.pid);
+  return { ...a, nome: inf.nome, ic: inf.ic, cat: inf.cat, torNome: tor ? icTorRot(tor) : '', timeNome: t ? t.nome : '', jogNome: p ? p.nome : '' };
+}
+/* troféus e medalhas de um jogador do Interclasse (jogador p do time t): os dele e os do time inteiro */
+function icPremiosJog(p, t) { return icPremiosTodos().filter(a => (a.pid && a.pid === p.id) || (!a.pid && t && a.tid === t.id)).map(premLinha); }
+function icPremiosPorPid(pid) {                                 /* pelo perfil do aluno (vale em todos os times dele) */
+  const todos = icPremiosTodos(), out = [];
+  db.ic.teams.forEach(t => t.players.filter(x => x.pid === pid).forEach(p => todos.forEach(a => { if ((a.pid && a.pid === p.id) || (!a.pid && a.tid === t.id)) out.push(premLinha(a)); })));
+  return out;
+}
+const premHtml = l => l.length ? `<div class="trof-grid">${l.map(x => trofCard(x)).join('')}</div>` : '<p class="muted">Ainda não há troféus nem medalhas. Eles aparecem quando o torneio termina ou quando o juiz entrega um prêmio.</p>';
+/* conquistas novas (vôlei e ping-pong contam PONTOS; todos contam vitórias do time) */
+[['pt1', 'Primeiro ponto', 'Marcar seu 1º ponto', 1, 'pontos'], ['pt10', 'Pontuador', 'Marcar 10 pontos no total', 10, 'pontos'], ['pt50', 'Pontuador de ouro', 'Marcar 50 pontos no total', 50, 'pontos'], ['pt100', 'Máquina de pontos', 'Marcar 100 pontos no total', 100, 'pontos'], ['pj15', 'Jogo de gala', 'Marcar 15 pontos num só jogo', 15, 'maxP']]
+  .forEach(([id, nome, desc, meta, campo]) => { ACH.push({ id, nome, desc, ic: id === 'pt100' ? 'trofeu' : 'star', meta, val: a => a[campo] || 0, soIc: true, mods: ['volei', 'pingpong'] }); ICACH_IDS.push(id); });
+[['vit1', 'Primeira vitória do time', 'Seu time ganhar um jogo do Interclasse', 1], ['vit5', 'Time de vitórias', 'Seu time ganhar 5 jogos', 5], ['vit10', 'Time imbatível', 'Seu time ganhar 10 jogos', 10]]
+  .forEach(([id, nome, desc, meta]) => { ACH.push({ id, nome, desc, ic: 'trofeu', meta, val: a => a.vit || 0, soIc: true }); ICACH_IDS.push(id); });
+const ICBOLA = ['gol1', 'gols5', 'gols10', 'gols50', 'gols300', 'hat', 'poker', 'ass1', 'ass5', 'ass10', 'chuva'];
+
+/* ---- aba Troféus ---- */
+let premTipoSel = '', premAlvoSel = '';
+function icViewTrofeus(el) {
+  const j = icJuiz(), tid = icTidAtual(), tor = tid && icTor(tid);
+  let h = icTorList().length > 1 ? icChips() : '';
+  if (!tor) h += '<div class="card"><h3>Troféus</h3><p class="muted">Quando o torneio começar, aqui aparecem o pódio, os troféus e as medalhas.</p></div>';
+  else {
+    const D = icTorDados(tid), lista = icPremiosTor(tid).map(premLinha);
+    const pod = [['campeao', 0], ['vice', 1], ['terceiro', 2]];
+    h += `<div class="card"><h3>Pódio · ${esc(icTorRot(tor))}</h3>${D && D.fim ? `<div class="podio">${pod.map(([k, i]) => D.lug[i] ? `<div class="pod p${i + 1}">${trofArt(premVis(k, tor.mod).art, premVis(k, tor.mod).tier, premVis(k, tor.mod).arg, 'pod-art')}<b>${esc(icNome(D.lug[i]))}</b><small>${PREM_AUTO[k].n}</small></div>` : '').join('')}</div>` : '<p class="muted">O pódio aparece quando o torneio terminar (final disputada ou todos os jogos da tabela).</p>'}</div>`;
+    const grupos = [['ind', 'Prêmios de atleta (automáticos)'], ['col', 'Prêmios de equipe (automáticos)'], ['lug', 'Colocações'], ['fase', 'Fases e participação'], ['man', 'Entregues pelo juiz']];
+    grupos.forEach(([cat, tit]) => {
+      const l = lista.filter(x => x.cat === cat); if (!l.length) return;
+      if (cat === 'fase') { const part = l.filter(x => x.tipo === 'part').length, resto = l.filter(x => x.tipo !== 'part'); h += `<div class="card"><h3>${tit}</h3><p class="muted">${part} time(s) ganharam a medalha de participação.</p>${resto.map(x => `<div class="row between"><span>${icon(x.ic)} ${esc(x.nome)}</span><b>${esc(x.timeNome)}</b></div>`).join('')}</div>`; return; }
+      h += `<div class="card"><h3>${tit}</h3>${l.map(x => `<div class="row between" style="gap:8px;margin:6px 0"><span>${trofMini(x.tipo, x.mod)} ${esc(x.nome)}</span><span style="text-align:right"><b>${esc(x.jogNome || x.timeNome)}</b>${x.jogNome ? ` <small class="muted">${esc(x.timeNome)}</small>` : ''}${j && x.cat === 'man' ? ` <button class="btn-ghost" data-ica="premDel" data-id="${esc(x.id)}" data-tor="${esc(tid)}" aria-label="Tirar prêmio">✕</button>` : ''}</span></div>`).join('')}</div>`;
+    });
+    if (j) {
+      const mods = premManLista(tor.mod), tipo = mods.find(x => x[0] === premTipoSel) || mods[0], times = (tor.chave.seeds || []).map(icTeam).filter(Boolean);
+      const opAlvo = tipo[2] === 'time' ? times.map(t => `<option value="t:${t.id}">${esc(t.nome)}</option>`).join('') : times.map(t => `<optgroup label="${esc(t.nome)}">${t.players.map(p => `<option value="p:${t.id}:${p.id}">${esc(p.nome)}</option>`).join('')}</optgroup>`).join('');
+      h += `<div class="card"><h3>Dar um prêmio</h3><p class="muted">Prêmios que o site não calcula sozinho. O atleta ou o time ganha o troféu no perfil.</p>
+        <label>Prêmio<select id="premTipo">${mods.map(x => `<option value="${x[0]}" ${x[0] === tipo[0] ? 'selected' : ''}>${esc(x[1])}${x[2] === 'time' ? ' (equipe)' : ''}</option>`).join('')}</select></label>
+        <label>${tipo[2] === 'time' ? 'Equipe' : 'Atleta'}<select id="premAlvo">${opAlvo}</select></label>
+        <label>Por que ganhou? <small class="muted">(opcional, aparece no cartão)</small><input id="premNota" maxlength="80" placeholder="Ex.: 12 defesas na fase final"></label>
+        <button class="btn" data-ica="premDar" data-tor="${esc(tid)}">Entregar prêmio</button></div>`;
+    }
+  }
+  /* catálogo completo */
+  h += `<div class="card"><h3>Todos os troféus</h3><p class="muted">Veja o que dá para ganhar em cada modalidade e como.</p>${PREM_MODS.map(m => {
+    const aut = Object.entries(PREM_AUTO).filter(([k]) => !(['volei', 'pingpong'].includes(m) && ['ass', 'gk'].includes(k)) && !(['volei', 'pingpong'].includes(m) && false));
+    return `<details class="banco" ${tor && tor.mod === m ? 'open' : ''}><summary>${esc(MODNOME[m])}</summary>
+      <h4>O site entrega sozinho</h4>${aut.map(([k, x]) => `${trofCatCard(k, m, premInfo(k, m).nome, x.d, 'O site entrega sozinho')}`).join('')}
+      <h4>O juiz entrega</h4>${premManLista(m).map(x => trofCatCard(x[0], m, x[1], x[2] === 'time' ? 'Prêmio da equipe, entregue pelo juiz' : 'Prêmio de atleta, entregue pelo juiz')).join('')}
+      <h4>Conquistas pessoais</h4>${ACH.filter(x => ICACH_IDS.includes(x.id) && !(['volei', 'pingpong'].includes(m) && ICBOLA.includes(x.id)) && !(x.mods && !x.mods.includes(m))).map(x => `<div class="cat-it"><span class="mini-ic">${icon(x.ic)}</span><div><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small></div></div>`).join('')}
+    </details>`; }).join('')}</div>`;
+  el.innerHTML = h;
+  if ($('premTipo')) { $('premTipo').onchange = () => { premTipoSel = $('premTipo').value; renderInterclasse(); }; }
 }
 
 route();
